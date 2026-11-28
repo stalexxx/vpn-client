@@ -202,6 +202,63 @@ pub fn apply_ssh_key(ssh: &mut std::process::Command, key: Option<&str>) -> Resu
     Ok(())
 }
 
+/// Generates the app SSH key pair (`ed25519`, no passphrase) when none exists; never overwrites.
+/// Returns the existing entry when the pair is already usable.
+pub fn ensure_ssh_key(name: Option<&str>) -> Result<SshKeyInfo, String> {
+    let name = name.filter(|n| !n.is_empty()).unwrap_or(APP_SSH_KEY);
+    ensure_ssh_key_in(&ssh_dir()?, name)
+}
+fn ensure_ssh_key_in(dir: &std::path::Path, name: &str) -> Result<SshKeyInfo, String> {
+    if !valid_ssh_key_name(name) { return Err("Некорректное имя SSH-ключа".into()); }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?; }
+    if resolve_ssh_key_in(dir, name).is_ok() {
+        return list_ssh_keys_in(dir).into_iter().find(|k| k.name == name).ok_or_else(|| "SSH-ключ найден, но не читается".to_owned());
+    }
+    let private_exists = fs::symlink_metadata(dir.join(name)).is_ok();
+    let pub_exists = fs::symlink_metadata(dir.join(format!("{name}.pub"))).is_ok();
+    if private_exists {
+        return Err(format!("SSH-ключ {name} уже существует, но пара неполная (нет .pub): удалите его из ~/.ssh или выберите другой"));
+    }
+    if pub_exists {
+        return Err(format!("Найден {name}.pub без приватного ключа: удалите его из ~/.ssh или выберите другой"));
+    }
+    let target = dir.join(name);
+    let mut last_err: Option<String> = None;
+    for bin in ["/usr/bin/ssh-keygen", "ssh-keygen"] {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["-t", "ed25519", "-q", "-N", "", "-C", "vpn-client", "-f"])
+            .arg(&target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => { last_err = Some(e.to_string()); break; }
+            Ok(out) if out.status.success() => { last_err = None; break; }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let short: String = stderr.trim().chars().take(512).collect();
+                last_err = Some(if short.is_empty() { format!("Не удалось создать SSH-ключ {name}") } else { short });
+                break;
+            }
+        }
+    }
+    if let Some(err) = last_err {
+        return Err(err);
+    }
+    if resolve_ssh_key_in(dir, name).is_err() {
+        // Both binaries missing (loop fell through without attempting) or keygen failed silently.
+        if !fs::symlink_metadata(dir.join(format!("{name}.pub"))).is_ok() {
+            return Err("ssh-keygen не найден: установите OpenSSH".into());
+        }
+        return Err("Ключ создан, но не читается".into());
+    }
+    crate::compat::restrict_path(&target).map_err(|e| e.to_string())?;
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(dir.join(format!("{name}.pub")), std::fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?; }
+    list_ssh_keys_in(dir).into_iter().find(|k| k.name == name).ok_or_else(|| "Ключ создан, но не читается".to_owned())
+}
+
 fn config_path() -> Result<PathBuf, String> {
     Ok(compat::data_dir()?.join("panel.json"))
 }
@@ -1876,6 +1933,34 @@ mod tests {
         #[cfg(unix)] assert!(resolve_ssh_key_in(&dir, "linked").is_err());
         assert_eq!(parse_public_key("ssh-ed25519 AAAA c\nsecond line").as_deref(), Some("ssh-ed25519 AAAA c"));
         assert!(parse_public_key("ssh-ed25519 AAAA $(x)").is_none() && parse_public_key("-----BEGIN OPENSSH PRIVATE KEY-----").is_none());
+    }
+
+    #[test]
+    fn ensure_ssh_key_creates_pair_and_never_overwrites_private() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".ssh");
+        let info = ensure_ssh_key_in(&dir, "id_ed25519_vpn_client").unwrap();
+        assert_eq!(info.name, "id_ed25519_vpn_client");
+        assert!(info.app_key);
+        let private = fs::read(dir.join("id_ed25519_vpn_client")).unwrap();
+        assert!(fs::symlink_metadata(dir.join("id_ed25519_vpn_client.pub")).is_ok());
+        // Idempotent: second call returns the same key without touching the private file.
+        let again = ensure_ssh_key_in(&dir, "id_ed25519_vpn_client").unwrap();
+        assert_eq!(again, info);
+        assert_eq!(fs::read(dir.join("id_ed25519_vpn_client")).unwrap(), private);
+        // Lone private half is never overwritten.
+        let lone = tempfile::tempdir().unwrap();
+        fs::create_dir_all(lone.path().join(".ssh")).unwrap();
+        fs::write(lone.path().join(".ssh/solo"), "PRIVATE").unwrap();
+        let before = fs::read(lone.path().join(".ssh/solo")).unwrap();
+        assert!(ensure_ssh_key_in(&lone.path().join(".ssh"), "solo").is_err());
+        assert_eq!(fs::read(lone.path().join(".ssh/solo")).unwrap(), before);
+        assert!(fs::symlink_metadata(lone.path().join(".ssh/solo.pub")).is_err());
+        // Lone .pub is never deleted silently.
+        fs::write(lone.path().join(".ssh/ghost.pub"), "ssh-ed25519 AAAA g\n").unwrap();
+        assert!(ensure_ssh_key_in(&lone.path().join(".ssh"), "ghost").is_err());
+        assert!(fs::symlink_metadata(lone.path().join(".ssh/ghost.pub")).is_ok());
+        assert!(fs::symlink_metadata(lone.path().join(".ssh/ghost")).is_err());
     }
     #[test]
     fn default_ssh_key_is_validated_stored_privately_and_clearable() {

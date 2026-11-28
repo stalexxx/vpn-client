@@ -61,16 +61,47 @@ pub fn find_server(id_or_host: &str) -> Result<AwgServer, String> {
 fn sh_quote(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
 
 /// Output of the install run, shown live in the admin window (polled by `install_log`). Capped to the last lines.
+/// Mirrored to `<data_dir>/awg-install.log` so the log survives dev-server restarts and page navigation;
+/// `install_log()` falls back to the file when memory is empty. Tests point it at a tempdir via `VPN_CORE_LOG_DIR`.
 static INSTALL_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 const INSTALL_LOG_LINES: usize = 3000;
+const INSTALL_LOG_MAX_BYTES: u64 = 1024 * 1024;
+fn install_log_path() -> std::path::PathBuf {
+    std::env::var_os("VPN_CORE_LOG_DIR").map(|d| std::path::PathBuf::from(d).join("awg-install.log")).unwrap_or_else(|| {
+        crate::compat::data_dir().unwrap_or_else(|_| std::env::temp_dir()).join("awg-install.log")
+    })
+}
 fn push_install_log(line: &str) {
     if let Ok(mut log) = INSTALL_LOG.lock() {
         log.push(line.to_owned());
         if log.len() > INSTALL_LOG_LINES { let extra = log.len() - INSTALL_LOG_LINES; log.drain(..extra); }
     }
+    let path = install_log_path();
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{line}");
+        if f.metadata().map(|m| m.len()).unwrap_or(0) > INSTALL_LOG_MAX_BYTES {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let kept: Vec<&str> = text.lines().rev().take(INSTALL_LOG_LINES).collect();
+                let mut out: Vec<&str> = kept.into_iter().rev().collect();
+                out.push("");
+                let _ = std::fs::write(&path, out.join("\n"));
+            }
+        }
+    }
 }
-pub fn install_log() -> Vec<String> { INSTALL_LOG.lock().map(|log| log.clone()).unwrap_or_default() }
-pub fn clear_install_log() { if let Ok(mut log) = INSTALL_LOG.lock() { log.clear(); } }
+pub fn install_log() -> Vec<String> {
+    let mem = INSTALL_LOG.lock().map(|log| log.clone()).unwrap_or_default();
+    if !mem.is_empty() { return mem; }
+    std::fs::read_to_string(install_log_path()).map(|text| {
+        text.lines().rev().take(INSTALL_LOG_LINES).map(str::to_owned).collect::<Vec<_>>().into_iter().rev().collect()
+    }).unwrap_or_default()
+}
+pub fn clear_install_log() {
+    if let Ok(mut log) = INSTALL_LOG.lock() { log.clear(); }
+    let _ = std::fs::write(install_log_path(), "");
+}
 
 /// Calls `f` for every line of `reader`. Splits on `\n` bytes and decodes each line lossily, so bad bytes
 /// cannot cut the output short the way `BufRead::lines` would.
@@ -135,7 +166,14 @@ fn ssh_run_with(target: &str, key: Option<&str>, env: &[(&str, &str)], script: &
     if status.success() { Ok(stdout) } else {
         let code = status.code().unwrap_or(-1);
         let detail = stderr.lines().rev().find(|l| l.trim_start().starts_with("ERROR "))
-            .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("").trim();
+            .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty())).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+            .unwrap_or_else(|| {
+                // Empty stderr (e.g. a trailing `grep` with no match exits 1 silently):
+                // surface the last stdout lines instead of an empty message.
+                let mut tail: Vec<&str> = stdout.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect();
+                tail.reverse();
+                tail.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" / ").chars().take(500).collect()
+            });
         let hint = match code {
             141 => " Возможен обрыв канала вывода (SIGPIPE); проверьте предыдущие строки журнала.",
             255 => " SSH-соединение прервалось или не установилось; проверьте доступность сервера и журнал.",
@@ -207,7 +245,7 @@ pub fn delete_client(server: &AwgServer, name: &str) -> Result<(), String> {
 
 /// WireGuard handshake/transfer of the WARP side and of the client side.
 pub fn status(server: &AwgServer) -> Result<String, String> {
-    ssh_run(&server.ssh_target, server.ssh_key.as_deref(), &[], "export WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go; systemctl is-active awg-quick@awg0 awg-quick@warp0; echo ---; awg show warp0 | grep -E 'handshake|transfer'; echo ---; awg show awg0 | grep -E 'peer|handshake|transfer'", &[], None)
+    ssh_run(&server.ssh_target, server.ssh_key.as_deref(), &[], "export WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go; systemctl is-active awg-quick@awg0 awg-quick@warp0; echo ---; (awg show warp0 | grep -E 'handshake|transfer' || true); echo ---; (awg show awg0 | grep -E 'peer|handshake|transfer' || true)", &[], None)
 }
 
 /// Drops the app's record of the server without touching the machine.
@@ -296,12 +334,23 @@ mod tests {
         assert!(tools_source("").is_err());
     }
     #[test] fn install_log_keeps_recent_lines_only() {
+        let dir = std::env::temp_dir().join(format!("vpn-test-awg-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("VPN_CORE_LOG_DIR", &dir);
         clear_install_log();
         for i in 0..INSTALL_LOG_LINES + 5 { push_install_log(&i.to_string()); }
         let log = install_log();
         assert_eq!(log.len(), INSTALL_LOG_LINES);
         assert_eq!(log.first().map(String::as_str), Some("5"));
+        // Survives a restart: memory cleared, lines still served from the file.
+        INSTALL_LOG.lock().unwrap().clear();
+        let log = install_log();
+        assert_eq!(log.len(), INSTALL_LOG_LINES);
+        assert_eq!(log.first().map(String::as_str), Some("5"));
         clear_install_log();
+        assert!(install_log().is_empty());
+        std::env::remove_var("VPN_CORE_LOG_DIR");
+        std::fs::remove_dir_all(&dir).ok();
     }
     #[test] fn vpn_link_roundtrips_to_the_container_description() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};

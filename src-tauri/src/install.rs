@@ -36,15 +36,16 @@ impl Drop for Askpass {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); if let Some(dir) = self.0.parent() { let _ = std::fs::remove_dir(dir); } }
 }
 fn valid_password(password: &str) -> bool { !password.is_empty() && password.len() <= 256 && !password.chars().any(|c| c == '\0' || c == '\n' || c == '\r') }
-/// ssh command for `target`; all authentication modes require a previously verified host key.
-/// `key` is the chosen private key name in ~/.ssh; it only applies to key authentication.
+/// ssh command for `target`. Key login requires a previously verified host key (`StrictHostKeyChecking=yes`).
+/// Password login uses `accept-new`: the user typed the password for exactly this host, so the first
+/// connection pins its key into known_hosts (TOFU); a *changed* key still fails on every later connection.
 fn ssh_command(password: Option<&str>, askpass: Option<&Askpass>, port: Option<u16>, key: Option<&str>) -> Command {
     let mut ssh = Command::new("/usr/bin/ssh");
     ssh.args(["-T", "-o", "ConnectTimeout=10"]);
     if let Some(port) = port { ssh.args(["-p", &port.to_string()]); }
     match (password, askpass) {
         (Some(password), Some(askpass)) => {
-            ssh.args(["-o", "BatchMode=no", "-o", "StrictHostKeyChecking=yes", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1"])
+            ssh.args(["-o", "BatchMode=no", "-o", "StrictHostKeyChecking=accept-new", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1"])
                 .env("SSH_ASKPASS", &askpass.0).env("SSH_ASKPASS_REQUIRE", "force").env("DISPLAY", "vpnclient:0").env("VPN_SSH_PASSWORD", password);
         }
         _ => {
@@ -371,12 +372,12 @@ mod tests {
         let args = |c: &Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let with_password = args(&ssh_command(Some("pw"), Some(&askpass), None, Some("work")));
         assert!(!with_password.iter().any(|a| a == "-i" || a == "IdentitiesOnly=yes"));
-        assert!(with_password.iter().any(|a| a == "StrictHostKeyChecking=yes"));
-        assert!(!with_password.iter().any(|a| a == "StrictHostKeyChecking=accept-new"));
+        assert!(with_password.iter().any(|a| a == "StrictHostKeyChecking=accept-new"));
+        assert!(!with_password.iter().any(|a| a == "StrictHostKeyChecking=yes"));
         assert!(with_password.iter().any(|a| a.starts_with("PreferredAuthentications=password")));
         // An unusable key name adds no identity (it was rejected before the install started) but stays non-interactive.
         let by_key = args(&ssh_command(None, None, Some(2222), Some("../evil")));
-        assert!(!by_key.iter().any(|a| a == "-i") && by_key.iter().any(|a| a == "BatchMode=yes") && by_key.windows(2).any(|w| w == ["-p", "2222"]));
+        assert!(!by_key.iter().any(|a| a == "-i") && by_key.iter().any(|a| a == "BatchMode=yes") && by_key.iter().any(|a| a == "StrictHostKeyChecking=yes") && by_key.windows(2).any(|w| w == ["-p", "2222"]));
     }
     #[test]
     fn only_plain_http_panel_urls_are_rewritten_to_the_tunnel() {

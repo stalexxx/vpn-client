@@ -222,8 +222,12 @@ async function saveHostAndContinue(install3xui){
   try{
     const sshPassword=$('host-ssh-password').value;
     if(install3xui&&!sshPassword){$('host-status').textContent='Введите SSH-пароль для установки 3x-ui.';$('host-ssh-password').focus();return;}
-    rememberSshKey($('host-key').value);
-    const host=await invoke('save_host',{id:null,name:$('host-name').value,sshTarget:$('host-ssh').value.trim(),sshKey:$('host-key').value||null,country:$('host-country').value||null});
+    let keyName=$('host-key').value||null;
+    const known=(sshKeys||[]).some(k=>k.name===keyName);
+    const usable=keyName==='@system'||known||!!defaultSshKey||(sshKeys||[]).length>0;
+    if(install3xui&&!usable){$('host-status').textContent='SSH-ключа нет — создаём ключ приложения…';const created=await invoke('ensure_ssh_key',{key:null});keyName=created.name;await loadSshKeys();fillSshKeySelect($('host-key'),keyName,false);}
+    rememberSshKey(keyName);
+    const host=await invoke('save_host',{id:null,name:$('host-name').value,sshTarget:$('host-ssh').value.trim(),sshKey:keyName,country:$('host-country').value||null});
     closeHostDialog();await window.reloadEntries(host.id);
     if(install3xui){await openWizard(host,{sshPassword,installKey:$('host-install-key').checked});$('server-status').textContent='Сервер добавлен. Запускаем установку 3x-ui.';$('wizard-install').click();}
     else $('server-status').textContent='SSH-сервер сохранён. Выберите 3x-ui или AmneziaWG для установки.';

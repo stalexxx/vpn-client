@@ -57,6 +57,8 @@ fn get_default_ssh_key() -> Result<Option<String>, String> { vpn_core::get_defau
 #[tauri::command]
 fn set_default_ssh_key(key: Option<String>) -> Result<(), String> { vpn_core::set_default_ssh_key(key.as_deref()) }
 #[tauri::command]
+fn ensure_ssh_key(key: Option<String>) -> Result<vpn_core::SshKeyInfo, String> { vpn_core::ensure_ssh_key(key.as_deref()) }
+#[tauri::command]
 fn new_wizard_id() -> Result<String, String> { vpn_core::new_wizard_id() }
 #[tauri::command]
 fn stage_wizard_token(wizard_id: String, token: String) -> Result<(), String> { vpn_core::stage_wizard_token(&wizard_id, &token) }
@@ -237,6 +239,7 @@ pub fn main() {
             list_orphan_ssh_pubs,
             get_default_ssh_key,
             set_default_ssh_key,
+            ensure_ssh_key,
             new_wizard_id,
             stage_wizard_token,
             clear_wizard_token,

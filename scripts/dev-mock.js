@@ -135,6 +135,7 @@ let mode = 'off';
       if (key && !['id_ed25519_vpn_client', 'id_rsa'].includes(key)) throw `SSH-ключ ${key} не найден в ~/.ssh`;
       window.__mockDefaultSshKey = key || null;
     },
+    ensure_ssh_key: () => ({name: 'id_ed25519_vpn_client', kind: 'ed25519', comment: 'me@mac', app_key: true}),
     save_server: ({id, name, url, country, sshTarget, panelHost, token, sshKey}) => {
       if (fail('save_server')) throw 'Не удалось сохранить сервер';
       if (id && !servers.some(server => server.id === id)) throw 'Сервер не найден';
