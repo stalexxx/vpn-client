@@ -228,13 +228,126 @@ fn service_for_interface(interface: &str, service_order: &str) -> Result<String,
     Err(format!("Для интерфейса {interface} не найдена сетевая служба macOS"))
 }
 #[cfg(target_os = "macos")]
+struct OrderedService {
+    name: String,
+    disabled: bool,
+    device: String,
+}
+#[cfg(target_os = "macos")]
+fn parse_service_order(text: &str) -> Vec<OrderedService> {
+    let mut out = Vec::new();
+    let mut pending: Option<(bool, String)> = None;
+    for line in text.lines().map(str::trim) {
+        if !line.starts_with('(') {
+            continue;
+        }
+        if let Some((prefix, detail)) = line.split_once(") ") {
+            if prefix[1..].chars().all(|c| c.is_ascii_digit()) {
+                let raw = detail.trim();
+                pending = Some((
+                    raw.starts_with('*'),
+                    raw.trim_start_matches('*').trim().to_owned(),
+                ));
+                continue;
+            }
+        }
+        if line.contains("Hardware Port:") {
+            if let Some((disabled, name)) = pending.take() {
+                let device = line
+                    .split_once("Device:")
+                    .map(|(_, value)| value.split([',', ')']).next().unwrap_or("").trim())
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if !name.is_empty() {
+                    out.push(OrderedService {
+                        name,
+                        disabled,
+                        device,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+#[cfg(target_os = "macos")]
+fn is_tunnel_device(device: &str) -> bool {
+    ["utun", "ppp", "gif", "stf", "ipsec", "tap", "tun"]
+        .iter()
+        .any(|p| device == *p || device.starts_with(*p))
+}
+#[cfg(target_os = "macos")]
+fn live_physical_services(
+    service_order: &str,
+    is_live: impl Fn(&str) -> bool,
+) -> Vec<OrderedService> {
+    parse_service_order(service_order)
+        .into_iter()
+        .filter(|s| {
+            !s.disabled
+                && !s.device.is_empty()
+                && !is_tunnel_device(&s.device)
+                && is_live(&s.device)
+        })
+        .collect()
+}
+#[cfg(target_os = "macos")]
+fn fallback_physical_service(
+    service_order: &str,
+    is_live: impl Fn(&str) -> bool,
+) -> Option<String> {
+    live_physical_services(service_order, is_live)
+        .into_iter()
+        .next()
+        .map(|s| s.name)
+}
+#[cfg(target_os = "macos")]
+fn resolve_active_service(
+    interface: &str,
+    service_order: &str,
+    is_live: impl Fn(&str) -> bool,
+) -> Result<String, String> {
+    if !is_tunnel_device(interface) {
+        if let Ok(service) = service_for_interface(interface, service_order) {
+            return Ok(service);
+        }
+    }
+    fallback_physical_service(service_order, is_live).ok_or_else(|| {
+        format!(
+            "Маршрут по умолчанию ведёт в туннель {interface}, \
+             активная физическая служба не найдена: отключите VPN/туннель и повторите"
+        )
+    })
+}
+#[cfg(target_os = "macos")]
+fn ifconfig_is_live(device: &str) -> bool {
+    let active = match Command::new("/sbin/ifconfig").arg(device).output() {
+        Ok(o) => {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains("status: active")
+        }
+        Err(_) => false,
+    };
+    if !active { return false; }
+    // A link can be active without an IPv4 gateway. Ask the kernel for a scoped
+    // route so an unrelated connected interface is not chosen just by order.
+    let Ok(route) = Command::new("/sbin/route")
+        .args(["-n", "get", "-ifscope", device, "1.1.1.1"]).output() else { return false; };
+    if !route.status.success() { return false; }
+    let text = String::from_utf8_lossy(&route.stdout);
+    default_route_interface(&text).ok().as_deref() == Some(device)
+        && text.lines().any(|line| line.trim().strip_prefix("gateway:")
+            .is_some_and(|gateway| gateway.trim().parse::<std::net::Ipv4Addr>().is_ok()))
+}
+#[cfg(target_os = "macos")]
 fn active_network_service() -> Result<String, String> {
     let route = Command::new("/sbin/route").args(["-n", "get", "default"]).output().map_err(|e| e.to_string())?;
     if !route.status.success() { return Err(format!("Не удалось прочитать маршрут по умолчанию: {}", String::from_utf8_lossy(&route.stderr).trim())); }
     let interface = default_route_interface(&String::from_utf8(route.stdout).map_err(|_| "Некорректный вывод route")?)?;
     let order = Command::new("/usr/sbin/networksetup").arg("-listnetworkserviceorder").output().map_err(|e| e.to_string())?;
     if !order.status.success() { return Err(format!("Не удалось прочитать сетевые службы: {}", String::from_utf8_lossy(&order.stderr).trim())); }
-    service_for_interface(&interface, &String::from_utf8(order.stdout).map_err(|_| "Некорректный список сетевых служб")?)
+    let text = String::from_utf8(order.stdout).map_err(|_| "Некорректный список сетевых служб")?;
+    resolve_active_service(&interface, &text, ifconfig_is_live)
 }
 /// Linux has no per-service DNS: the journal label is the file we manage.
 #[cfg(target_os = "linux")]
@@ -540,15 +653,35 @@ static AWG_ACTIVE: Mutex<Option<AwgProc>> = Mutex::new(None);
 /// Physical interface seen before the tunnel came up (the default route points into the TUN afterwards).
 static PHYS_IFACE: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
-fn is_tun_interface(name: &str) -> bool { name.starts_with("utun") }
+fn is_tun_interface(name: &str) -> bool { is_tunnel_device(name) }
 #[cfg(target_os = "linux")]
 fn is_tun_interface(name: &str) -> bool { name.starts_with("tun") || name.starts_with("vpn") }
 fn remember_physical_interface() -> Result<String, String> {
     match route_get_output().ok().and_then(|o| default_route_interface(&o).ok()) {
         Some(iface) if !is_tun_interface(&iface) => { if let Ok(mut g) = PHYS_IFACE.lock() { *g = Some(iface.clone()); } Ok(iface) }
-        _ => PHYS_IFACE.lock().ok().and_then(|g| g.clone()).ok_or_else(|| "Маршрут по умолчанию ведёт в другой туннель: отключите его перед подключением AmneziaWG.".to_owned()),
+        _ => {
+            // Default уже ушёл в туннель (чужой VPN/exit node): ищем первую живую физику,
+            // как в DNS-fallback; на macOS старый кеш не подтверждает доступность сети.
+            if let Some(device) = physical_fallback_device() {
+                if let Ok(mut g) = PHYS_IFACE.lock() { *g = Some(device.clone()); }
+                return Ok(device);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(iface) = PHYS_IFACE.lock().ok().and_then(|g| g.clone()) { return Ok(iface); }
+            Err("Маршрут по умолчанию ведёт в другой туннель или физическая сеть недоступна: отключите VPN/туннель и повторите.".to_owned())
+        }
     }
 }
+/// Первая живая физическая служба из порядка networksetup (только macOS; на Linux TunHelper этой веткой не пользуется).
+#[cfg(target_os = "macos")]
+fn physical_fallback_device() -> Option<String> {
+    let order = Command::new("/usr/sbin/networksetup").arg("-listnetworkserviceorder").output().ok()?;
+    if !order.status.success() { return None; }
+    let text = String::from_utf8(order.stdout).ok()?;
+    live_physical_services(&text, ifconfig_is_live).into_iter().next().map(|s| s.device)
+}
+#[cfg(target_os = "linux")]
+fn physical_fallback_device() -> Option<String> { None }
 /// Stops the active embedded AmneziaWG client (and removes its files), also one left over by a previous helper process.
 fn kill_awg() {
     let active = AWG_ACTIVE.lock().ok().and_then(|mut g| g.take());
@@ -1170,6 +1303,85 @@ mod tests {
         assert_eq!(parse_network_service_exists("USB LAN", services), Ok(true));
         assert_eq!(parse_network_service_exists("Ethernet", services), Ok(false));
         assert!(parse_network_service_exists("Ethernet", "unexpected output").is_err());
+    }
+    #[cfg(target_os = "macos")]
+    fn tunnel_order_fixture() -> &'static str {
+        "An asterisk (*) denotes that a network service is disabled.\n(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n(2) Ethernet\n(Hardware Port: USB 10/100/1000 LAN, Device: en7)\n(9) Tailscale\n(Hardware Port: io.tailscale.ipn.macsys, Device: )\n(10) FoXray\n(Hardware Port: com.foxray.NEPacketTunnel, Device: )\n"
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn exact_match_wins_without_liveness_probe() {
+        let order = tunnel_order_fixture();
+        assert_eq!(
+            resolve_active_service("en7", order, |_| panic!(
+                "fallback must not probe on exact match"
+            )),
+            Ok("Ethernet".into())
+        );
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tunnel_default_falls_back_to_first_live_physical() {
+        // utun0 держит default (Tailscale exit node), но службы для него нет — берём первый живой физический.
+        assert_eq!(
+            resolve_active_service("utun0", tunnel_order_fixture(), |d| d == "en0"),
+            Ok("Wi-Fi".into())
+        );
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn disabled_wifi_yields_next_live_physical() {
+        let order = "An asterisk (*) denotes that a network service is disabled.\n(1) *Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n(2) Ethernet\n(Hardware Port: USB 10/100/1000 LAN, Device: en7)\n(9) Tailscale\n(Hardware Port: io.tailscale.ipn.macsys, Device: )\n";
+        assert_eq!(
+            resolve_active_service("utun0", order, |d| d == "en7"),
+            Ok("Ethernet".into())
+        );
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tunnels_and_empty_devices_never_resolve() {
+        let only_tunnels = "An asterisk (*) denotes that a network service is disabled.\n(9) Tailscale\n(Hardware Port: io.tailscale.ipn.macsys, Device: )\n(10) FoXray\n(Hardware Port: com.foxray.NEPacketTunnel, Device: )\n(11) Tunnel\n(Hardware Port: utun, Device: utun7)\n";
+        // NE-сервисы с пустым Device никогда не выбираются, даже когда они первые и «все живы».
+        assert_eq!(fallback_physical_service(only_tunnels, |_| true), None);
+        // Маршрут ведёт в туннель без своей службы — понятная ошибка с именем интерфейса.
+        let err = resolve_active_service("utun0", only_tunnels, |_| true).unwrap_err();
+        assert!(
+            err.contains("utun0") && err.contains("отключите VPN"),
+            "{err}"
+        );
+        // Ни один физический интерфейс не active — та же понятная ошибка.
+        let err = resolve_active_service("utun0", tunnel_order_fixture(), |_| false).unwrap_err();
+        assert!(
+            err.contains("активная физическая служба не найдена"),
+            "{err}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn matching_tunnel_services_never_bypass_fallback() {
+        for device in ["utun7", "ppp0", "gif0", "stf0", "ipsec0", "tap0", "tun0"] {
+            let order = format!("(1) Tunnel\n(Hardware Port: VPN, Device: {device})\n(2) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n");
+            assert!(is_tun_interface(device));
+            assert_eq!(resolve_active_service(device, &order, |d| d == "en0"), Ok("Wi-Fi".into()));
+            assert!(resolve_active_service(device, &order, |_| false).is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_physical_services_yield_devices_for_awg_bind() {
+        // AWG-пути нужен сам интерфейс (AWG_BIND_IFACE), а не имя службы.
+        let devices: Vec<String> = live_physical_services(tunnel_order_fixture(), |d| d == "en0")
+            .into_iter()
+            .map(|s| s.device)
+            .collect();
+        assert_eq!(devices, vec!["en0".to_owned()]);
+        let none: Vec<String> = live_physical_services(tunnel_order_fixture(), |_| false)
+            .into_iter()
+            .map(|s| s.device)
+            .collect();
+        assert!(none.is_empty());
     }
 
     #[test]
