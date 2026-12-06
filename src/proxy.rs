@@ -185,9 +185,12 @@ pub fn apply_proxy(
 
 pub fn proxy_is_active(journal_path: &std::path::Path) -> Result<bool, String> {
     let data = std::fs::read(journal_path).map_err(|e| e.to_string())?;
-    let journal: ProxyJournal = serde_json::from_slice(&data).map_err(|_| "Invalid proxy recovery journal")?;
+    let journal: ProxyJournal =
+        serde_json::from_slice(&data).map_err(|_| "Invalid proxy recovery journal")?;
     let current = MacNetworkSetup.read(&journal.service)?;
-    if !can_restore(&current, journal.applied_port) { return Ok(false); }
+    if !can_restore(&current, journal.applied_port) {
+        return Ok(false);
+    }
     Ok(std::net::TcpStream::connect(("127.0.0.1", journal.applied_port)).is_ok())
 }
 

@@ -17,14 +17,16 @@ use std::time::Duration;
 use crossterm::event::{self, Event, KeyCode};
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, List, ListItem, Paragraph, Row, Sparkline, Table, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Cell, List, ListItem, Paragraph, Row, Sparkline, Table, Wrap,
+};
+use ratatui::Terminal;
 
 const HISTORY: usize = 120;
 
@@ -95,8 +97,14 @@ struct Snapshot {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ProfileTarget {
-    Server { server_id: String, inbound_id: u64, email: String },
-    Imported { id: String },
+    Server {
+        server_id: String,
+        inbound_id: u64,
+        email: String,
+    },
+    Imported {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +128,9 @@ fn summarize_profiles(
             p["server_id"].as_str(),
             p["inbound_id"].as_u64(),
             p["email"].as_str(),
-        ) else { continue };
+        ) else {
+            continue;
+        };
         out.push(Profile {
             key: format!("srv:{server_id}:{inbound_id}:{email}"),
             title: format!(
@@ -181,12 +191,12 @@ fn load_profiles() -> (Vec<Profile>, Option<String>) {
 
 fn connect_profile(state: &vpn_core::xray::XrayState, profile: &Profile) -> Result<String, String> {
     match &profile.target {
-        ProfileTarget::Server { server_id, inbound_id, email } => {
-            vpn_core::vpn_control::connect_profile_inner(state, server_id, *inbound_id, email)
-        }
-        ProfileTarget::Imported { id } => {
-            vpn_core::vpn_control::connect_imported_inner(state, id)
-        }
+        ProfileTarget::Server {
+            server_id,
+            inbound_id,
+            email,
+        } => vpn_core::vpn_control::connect_profile_inner(state, server_id, *inbound_id, email),
+        ProfileTarget::Imported { id } => vpn_core::vpn_control::connect_imported_inner(state, id),
     }
 }
 
@@ -428,7 +438,11 @@ fn run_tui(args: Args) -> io::Result<()> {
             ));
             f.render_widget(
                 Paragraph::new(vec![Line::from(first), second])
-                    .block(Block::default().borders(Borders::ALL).title(" Подключение "))
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(" Подключение "),
+                    )
                     .wrap(Wrap { trim: true }),
                 rows[0],
             );
@@ -445,7 +459,9 @@ fn run_tui(args: Args) -> io::Result<()> {
                 offset = selected + 1 - VISIBLE;
             }
             let items: Vec<ListItem> = if profiles.is_empty() {
-                vec![ListItem::new("Нет профилей — импортируйте ссылку в приложении")]
+                vec![ListItem::new(
+                    "Нет профилей — импортируйте ссылку в приложении",
+                )]
             } else {
                 profiles
                     .iter()
@@ -529,7 +545,13 @@ fn run_tui(args: Args) -> io::Result<()> {
 
             let down: Vec<u64> = hist_down.iter().copied().collect();
             let up: Vec<u64> = hist_up.iter().copied().collect();
-            let peak = down.iter().chain(up.iter()).copied().max().unwrap_or(1).max(1);
+            let peak = down
+                .iter()
+                .chain(up.iter())
+                .copied()
+                .max()
+                .unwrap_or(1)
+                .max(1);
             let chart_rows = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
@@ -537,10 +559,9 @@ fn run_tui(args: Args) -> io::Result<()> {
             f.render_widget(
                 Sparkline::default()
                     .block(
-                        Block::default().borders(Borders::ALL).title(format!(
-                            " ↓ входящая (пик {}) ",
-                            human_rate(peak as f64)
-                        )),
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(format!(" ↓ входящая (пик {}) ", human_rate(peak as f64))),
                     )
                     .data(&down)
                     .max(peak)
@@ -555,14 +576,22 @@ fn run_tui(args: Args) -> io::Result<()> {
                 };
                 f.render_widget(
                     Paragraph::new(log_text)
-                        .block(Block::default().borders(Borders::ALL).title(" Журнал Xray "))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title(" Журнал Xray "),
+                        )
                         .wrap(Wrap { trim: false }),
                     chart_rows[1],
                 );
             } else {
                 f.render_widget(
                     Sparkline::default()
-                        .block(Block::default().borders(Borders::ALL).title(" ↑ исходящая "))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title(" ↑ исходящая "),
+                        )
                         .data(&up)
                         .max(peak)
                         .style(Style::default().fg(Color::Cyan)),
@@ -675,8 +704,14 @@ mod tests {
 
     #[test]
     fn rates_reject_non_positive_delta() {
-        let a = Counters { ts_ms: 5, ..Counters::default() };
-        let b = Counters { ts_ms: 5, ..Counters::default() };
+        let a = Counters {
+            ts_ms: 5,
+            ..Counters::default()
+        };
+        let b = Counters {
+            ts_ms: 5,
+            ..Counters::default()
+        };
         assert_eq!(rates_from(&a, &b), None);
     }
 
@@ -728,7 +763,10 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].key, "srv:s1:3:me@example.com");
         assert_eq!(got[0].title, "me@example.com · XHTTP (de)");
-        assert!(matches!(got[0].target, ProfileTarget::Server { inbound_id: 3, .. }));
+        assert!(matches!(
+            got[0].target,
+            ProfileTarget::Server { inbound_id: 3, .. }
+        ));
         assert_eq!(got[1].key, "imported:abc");
         assert_eq!(got[1].title, "amnezia");
         assert_eq!(got[1].detail, "awg · 82.38.66.80:43506");
@@ -742,7 +780,10 @@ mod tests {
     #[test]
     fn ipify_answer_is_sanitized() {
         assert_eq!(clean_ip("  203.0.113.7\n"), Some("203.0.113.7".to_owned()));
-        assert_eq!(clean_ip("2a09:bac5:4e25:2719::3e5:9"), Some("2a09:bac5:4e25:2719::3e5:9".to_owned()));
+        assert_eq!(
+            clean_ip("2a09:bac5:4e25:2719::3e5:9"),
+            Some("2a09:bac5:4e25:2719::3e5:9".to_owned())
+        );
         assert_eq!(clean_ip(""), None);
         assert_eq!(clean_ip("1.2.3.4 5.6.7.8"), None);
         assert_eq!(clean_ip(&"9".repeat(65)), None);

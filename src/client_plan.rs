@@ -28,7 +28,12 @@ pub fn prepare(inbounds: &Value, inbound_id: u64, email: &str) -> Result<ClientP
         .iter()
         .find(|item| item.get("id").and_then(Value::as_u64) == Some(inbound_id))
         .ok_or("Inbound not found")?;
-    if !["vless", "hysteria"].contains(&inbound.get("protocol").and_then(Value::as_str).unwrap_or("")) {
+    if !["vless", "hysteria"].contains(
+        &inbound
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    ) {
         return Err("Only VLESS and Hysteria 2 are supported".into());
     }
     if inbound.get("enable").and_then(Value::as_bool) != Some(true) {

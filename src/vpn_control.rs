@@ -1,9 +1,6 @@
 use crate::xray::XrayState;
 
-pub fn connect_imported_inner(
-    state: &XrayState,
-    id: &str,
-) -> Result<String, String> {
+pub fn connect_imported_inner(state: &XrayState, id: &str) -> Result<String, String> {
     prepare_tun(state)?.map_or_else(|| {
         let link = crate::imported_share_link(id)?;
         let relay = if link.starts_with(crate::awglink::SCHEME) {
@@ -19,11 +16,11 @@ pub fn connect_imported_inner(
 }
 
 /// Returns `Some(message)` when TUN is already up, otherwise clears legacy proxy state.
-fn prepare_tun(
-    state: &XrayState,
-) -> Result<Option<String>, String> {
+fn prepare_tun(state: &XrayState) -> Result<Option<String>, String> {
     // Already connected: the helper switches profiles in place, no legacy cleanup needed.
-    if crate::helper::status().unwrap_or(false) { return Ok(None); }
+    if crate::helper::status().unwrap_or(false) {
+        return Ok(None);
+    }
     if crate::xray::has_running_process() && !crate::xray::is_tun_process() {
         crate::xray::stop(state)?;
     }
@@ -55,24 +52,39 @@ pub fn connect_profile_inner(
     let link = crate::cached_client_share_link(server_id, inbound_id, email)?;
     let relay_link = if link.starts_with("hysteria2://") {
         let candidates = crate::all_connectable_profiles()?;
-        let relay = candidates.iter().find(|p| p["server_id"].as_str() != Some(server_id)
-            && p["protocol"] == "vless" && p["transport"] == "xhttp" && p["has_local_config"] == true)
-            .ok_or("Для Hysteria 2 в этой сети нужен доступный VLESS/XHTTP relay с другого сервера")?;
+        let relay = candidates
+            .iter()
+            .find(|p| {
+                p["server_id"].as_str() != Some(server_id)
+                    && p["protocol"] == "vless"
+                    && p["transport"] == "xhttp"
+                    && p["has_local_config"] == true
+            })
+            .ok_or(
+                "Для Hysteria 2 в этой сети нужен доступный VLESS/XHTTP relay с другого сервера",
+            )?;
         Some(crate::cached_client_share_link(
-            relay["server_id"].as_str().ok_or("Relay server id is missing")?,
-            relay["inbound_id"].as_u64().ok_or("Relay inbound id is missing")?,
+            relay["server_id"]
+                .as_str()
+                .ok_or("Relay server id is missing")?,
+            relay["inbound_id"]
+                .as_u64()
+                .ok_or("Relay inbound id is missing")?,
             relay["email"].as_str().ok_or("Relay email is missing")?,
         )?)
-    } else if crate::profile::vless_config(&link, 10808)?["outbounds"][0]["streamSettings"]["security"] == "reality" {
+    } else if crate::profile::vless_config(&link, 10808)?["outbounds"][0]["streamSettings"]
+        ["security"]
+        == "reality"
+    {
         crate::reality_relay_link()?
-    } else { None };
+    } else {
+        None
+    };
     let result = crate::helper::start(&link, relay_link.as_deref())?;
     Ok(result)
 }
 
-pub fn stop_vpn_inner(
-    state: &XrayState,
-) -> Result<(), String> {
+pub fn stop_vpn_inner(state: &XrayState) -> Result<(), String> {
     if crate::helper::status().is_ok() {
         crate::helper::stop()?;
     }
@@ -88,5 +100,6 @@ pub fn stop_vpn_inner(
 
 pub fn journal_path() -> Result<std::path::PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
-    Ok(std::path::PathBuf::from(home).join("Library/Application Support/VpnClient/proxy-journal.json"))
+    Ok(std::path::PathBuf::from(home)
+        .join("Library/Application Support/VpnClient/proxy-journal.json"))
 }
