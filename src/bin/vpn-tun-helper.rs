@@ -1096,7 +1096,7 @@ fn wait_ready(
                             .unwrap_or_else(|| "Клиент AmneziaWG не сообщил порт".to_owned()))
                     }
                     None => Err("Клиент AmneziaWG вернул неожиданный ответ".to_owned()),
-                }
+                };
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err("Клиент AmneziaWG не сообщил порт".to_owned())

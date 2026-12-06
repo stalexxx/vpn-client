@@ -15,20 +15,18 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::LazyLock;
 
+use crate::app::{guard_host, guard_post};
 use serde::Deserialize;
 use topcoat::{
-    Result,
     context::Cx,
     dev,
     router::{
+        content::Json, error::RouterErrorExt, page, parse_query_params, path_param, route,
         RouterBuilder,
-        content::Json,
-        error::RouterErrorExt,
-        page, parse_query_params, path_param, route,
     },
-    view::{Unescaped, View, view},
+    view::{view, Unescaped, View},
+    Result,
 };
-use crate::app::{guard_host, guard_post};
 
 path_param!(id);
 
@@ -86,7 +84,9 @@ struct Client {
 }
 
 fn b(v: &serde_json::Value, k: &str) -> bool {
-    v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(false)
+    v.get(k)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn parse_clients(v: &serde_json::Value) -> Vec<Client> {
@@ -94,19 +94,37 @@ fn parse_clients(v: &serde_json::Value) -> Vec<Client> {
         .map(|a| {
             a.iter()
                 .map(|p| Client {
-                    email: p.get("email").and_then(|e| e.as_str()).unwrap_or("").to_owned(),
-                    inbound_id: p.get("inbound_id").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    email: p
+                        .get("email")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    inbound_id: p
+                        .get("inbound_id")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0),
                     inbound_name: p
                         .get("inbound_name")
                         .and_then(|e| e.as_str())
                         .unwrap_or("Подключение")
                         .to_owned(),
-                    port: p.get("port").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    port: p
+                        .get("port")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0),
                     enabled: b(p, "enabled"),
                     inbound_enabled: b(p, "inbound_enabled"),
-                    protocol: p.get("protocol").and_then(|e| e.as_str()).unwrap_or("").to_owned(),
+                    protocol: p
+                        .get("protocol")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
                     has_local_config: b(p, "has_local_config"),
-                    transport: p.get("transport").and_then(|e| e.as_str()).unwrap_or("").to_owned(),
+                    transport: p
+                        .get("transport")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
                 })
                 .filter(|c| !c.email.is_empty())
                 .collect()
@@ -134,8 +152,15 @@ fn parse_inbounds(v: &serde_json::Value) -> Vec<Inbound> {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_owned(),
-                    protocol: i.get("protocol").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
-                    port: i.get("port").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    protocol: i
+                        .get("protocol")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    port: i
+                        .get("port")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0),
                     enable: b(i, "enable"),
                 })
                 .collect()
@@ -145,15 +170,18 @@ fn parse_inbounds(v: &serde_json::Value) -> Vec<Inbound> {
 
 /// Mirror of `usableProfile()` in `admin-gpui.js`.
 fn usable(c: &Client) -> bool {
-    c.enabled && c.inbound_enabled && (c.protocol == "vless" || c.protocol == "hysteria") && c.has_local_config
+    c.enabled
+        && c.inbound_enabled
+        && (c.protocol == "vless" || c.protocol == "hysteria")
+        && c.has_local_config
 }
 
 fn is_pinned(pins: &Option<Vec<vpn_core::PinnedProfile>>, server_id: &str, c: &Client) -> bool {
     match pins {
         None => true,
-        Some(list) => list
-            .iter()
-            .any(|k| k.server_id == server_id && k.inbound_id == c.inbound_id && k.email == c.email),
+        Some(list) => list.iter().any(|k| {
+            k.server_id == server_id && k.inbound_id == c.inbound_id && k.email == c.email
+        }),
     }
 }
 
@@ -220,13 +248,20 @@ impl Drop for Askpass {
     }
 }
 
-fn ssh_check_blocking(target: &str, password: Option<&str>, key: Option<&str>) -> Result<String, String> {
+fn ssh_check_blocking(
+    target: &str,
+    password: Option<&str>,
+    key: Option<&str>,
+) -> Result<String, String> {
     use std::process::{Command, Stdio};
     if !target.starts_with("root@") || !vpn_core::valid_ssh_target(target) {
         return Err("Укажите SSH-цель в формате root@хост или root@хост:порт".into());
     }
     let password = password.filter(|p| !p.is_empty());
-    if password.as_deref().is_some_and(|p| p.is_empty() || p.len() > 256 || p.contains(['\0', '\n', '\r'])) {
+    if password
+        .as_deref()
+        .is_some_and(|p| p.is_empty() || p.len() > 256 || p.contains(['\0', '\n', '\r']))
+    {
         return Err("Недопустимый SSH-пароль".into());
     }
     let key = key.filter(|k| !k.is_empty());
@@ -247,8 +282,14 @@ fn ssh_check_blocking(target: &str, password: Option<&str>, key: Option<&str>) -
         askpass = Some(Askpass::create()?);
         let ask = askpass.as_ref().unwrap();
         ssh.args([
-            "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=accept-new", "-o",
-            "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1",
+            "-o",
+            "BatchMode=no",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            "PreferredAuthentications=password,keyboard-interactive",
+            "-o",
+            "NumberOfPasswordPrompts=1",
         ])
         .env("SSH_ASKPASS", &ask.0)
         .env("SSH_ASKPASS_REQUIRE", "force")
@@ -283,7 +324,11 @@ fn ssh_check_blocking(target: &str, password: Option<&str>, key: Option<&str>) -
     if error.trim().is_empty() {
         error = format!(
             "SSH завершился с кодом {}",
-            output.status.code().map(|c| c.to_string()).unwrap_or_else(|| "нет".into())
+            output
+                .status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "нет".into())
         );
     }
     Err(crate::ssh::auth_hint(error.trim().to_owned()))
@@ -370,7 +415,8 @@ struct DetailQuery {
 async fn detail(cx: &Cx) -> Result<impl View + '_> {
     let id = id(cx).to_owned();
     guard_host(cx)?;
-    let query = parse_query_params::<DetailQuery>(cx).map_err(|e| topcoat::Error::msg(e.to_string()))?;
+    let query =
+        parse_query_params::<DetailQuery>(cx).map_err(|e| topcoat::Error::msg(e.to_string()))?;
     let tab = query.tab.clone().unwrap_or_else(|| "clients".to_owned());
     let tab = if ["clients", "inbounds", "settings"].contains(&tab.as_str()) {
         tab
@@ -383,7 +429,9 @@ async fn detail(cx: &Cx) -> Result<impl View + '_> {
     let page_err = query.error.clone().unwrap_or_default();
 
     let sid = id.clone();
-    let server = blocking(move || find_server(&sid)).await.ok_or_not_found()?;
+    let server = blocking(move || find_server(&sid))
+        .await
+        .ok_or_not_found()?;
 
     let sid = id.clone();
     let profiles = blocking(move || vpn_core::list_client_profiles(&sid))
@@ -391,13 +439,18 @@ async fn detail(cx: &Cx) -> Result<impl View + '_> {
         .map(|v| parse_clients(&v))
         .unwrap_or_default();
     let sid = id.clone();
-    let cached_err = blocking(move || vpn_core::cached_server_inbounds(&sid)).await.err();
+    let cached_err = blocking(move || vpn_core::cached_server_inbounds(&sid))
+        .await
+        .err();
     let sid = id.clone();
     let inbounds = blocking(move || vpn_core::cached_server_inbounds(&sid))
         .await
         .map(|v| parse_inbounds(&v))
         .unwrap_or_default();
-    let pins = blocking(vpn_core::list_pinned_profiles).await.ok().flatten();
+    let pins = blocking(vpn_core::list_pinned_profiles)
+        .await
+        .ok()
+        .flatten();
 
     let host = server_host(&server);
     let country = server.country.clone().unwrap_or_default();
@@ -415,7 +468,15 @@ async fn detail(cx: &Cx) -> Result<impl View + '_> {
     let templates: Vec<(String, String, String, u32, String)> = if tab == "inbounds" {
         vpn_core::list_inbound_templates()
             .into_iter()
-            .map(|t| (t.id.to_owned(), t.name.to_owned(), t.remark.to_owned(), t.port, t.path.to_owned()))
+            .map(|t| {
+                (
+                    t.id.to_owned(),
+                    t.name.to_owned(),
+                    t.remark.to_owned(),
+                    t.port,
+                    t.path.to_owned(),
+                )
+            })
             .collect()
     } else {
         Vec::new()
@@ -423,7 +484,11 @@ async fn detail(cx: &Cx) -> Result<impl View + '_> {
     let groups: Vec<(String, String, usize)> = if tab == "settings" {
         blocking(vpn_core::groups::list_profile_groups)
             .await
-            .map(|g| g.into_iter().map(|x| (x.id, x.name, x.members.len())).collect())
+            .map(|g| {
+                g.into_iter()
+                    .map(|x| (x.id, x.name, x.members.len()))
+                    .collect()
+            })
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -462,7 +527,9 @@ async fn detail(cx: &Cx) -> Result<impl View + '_> {
                 Some(iid) => {
                     let sid = id.clone();
                     let email2 = email.clone();
-                    let link = blocking(move || vpn_core::cached_client_share_link(&sid, iid, &email2)).await;
+                    let link =
+                        blocking(move || vpn_core::cached_client_share_link(&sid, iid, &email2))
+                            .await;
                     match link {
                         Ok(l) => qr_svg(&l).ok().map(|svg| (email, svg)),
                         Err(_) => None,
@@ -474,15 +541,22 @@ async fn detail(cx: &Cx) -> Result<impl View + '_> {
         _ => None,
     };
 
-    let vless: Vec<Inbound> = inbounds.iter().filter(|i| i.enable && i.protocol == "vless").cloned().collect();
+    let vless: Vec<Inbound> = inbounds
+        .iter()
+        .filter(|i| i.enable && i.protocol == "vless")
+        .cloned()
+        .collect();
     let has_vless = !vless.is_empty();
     let ssh_key = server.panel.ssh_key.clone().unwrap_or_default();
     let panel_host = server.panel.panel_host.clone().unwrap_or_default();
     // Pin state is resolved before render so the view holds no borrows of locals.
-    let rows: Vec<(Client, bool)> = profiles.into_iter().map(|c| {
-        let pinned = is_pinned(&pins, &id, &c);
-        (c, pinned)
-    }).collect();
+    let rows: Vec<(Client, bool)> = profiles
+        .into_iter()
+        .map(|c| {
+            let pinned = is_pinned(&pins, &id, &c);
+            (c, pinned)
+        })
+        .collect();
 
     Ok(view! {
         <html lang="ru">
@@ -716,7 +790,10 @@ struct ClientRef {
 }
 
 #[route(POST "/api/list_client_profiles")]
-async fn api_list_client_profiles(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_list_client_profiles(
+    cx: &Cx,
+    Json(input): Json<ServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::list_client_profiles(&input.server_id)).await {
         Ok(v) => Ok(ok_data(v)),
@@ -725,7 +802,10 @@ async fn api_list_client_profiles(cx: &Cx, Json(input): Json<ServerRef>) -> Resu
 }
 
 #[route(POST "/api/refresh_client_profiles")]
-async fn api_refresh_client_profiles(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_refresh_client_profiles(
+    cx: &Cx,
+    Json(input): Json<ServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::refresh_client_profiles(&input.server_id)).await {
         Ok(v) => Ok(ok_data(v)),
@@ -734,7 +814,10 @@ async fn api_refresh_client_profiles(cx: &Cx, Json(input): Json<ServerRef>) -> R
 }
 
 #[route(POST "/api/cached_server_inbounds")]
-async fn api_cached_server_inbounds(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_cached_server_inbounds(
+    cx: &Cx,
+    Json(input): Json<ServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::cached_server_inbounds(&input.server_id)).await {
         Ok(v) => Ok(ok_data(v)),
@@ -743,7 +826,10 @@ async fn api_cached_server_inbounds(cx: &Cx, Json(input): Json<ServerRef>) -> Re
 }
 
 #[route(POST "/api/list_inbounds")]
-async fn api_list_inbounds(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_list_inbounds(
+    cx: &Cx,
+    Json(input): Json<ServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::server_inbounds(&input.server_id)).await {
         Ok(v) => Ok(ok_data(v)),
@@ -752,7 +838,10 @@ async fn api_list_inbounds(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json
 }
 
 #[route(POST "/api/create_client")]
-async fn api_create_client(cx: &Cx, Json(input): Json<ClientRef>) -> Result<Json<serde_json::Value>> {
+async fn api_create_client(
+    cx: &Cx,
+    Json(input): Json<ClientRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || {
         vpn_core::create_client(&input.server_id, input.inbound_id, &input.email)?;
@@ -773,7 +862,10 @@ struct DeleteClientRef {
 }
 
 #[route(POST "/api/delete_client")]
-async fn api_delete_client(cx: &Cx, Json(input): Json<DeleteClientRef>) -> Result<Json<serde_json::Value>> {
+async fn api_delete_client(
+    cx: &Cx,
+    Json(input): Json<DeleteClientRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || {
         vpn_core::delete_client(&input.server_id, &input.email)?;
@@ -790,10 +882,15 @@ async fn api_delete_client(cx: &Cx, Json(input): Json<DeleteClientRef>) -> Resul
 async fn api_client_qr(cx: &Cx, Json(input): Json<ClientRef>) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || {
-        let link = vpn_core::cached_client_share_link(&input.server_id, input.inbound_id, &input.email)?;
+        let link =
+            vpn_core::cached_client_share_link(&input.server_id, input.inbound_id, &input.email)?;
         let code = qrcode::QrCode::new(link.as_bytes()).map_err(|e| e.to_string())?;
         let size = code.width();
-        let pixels: Vec<bool> = code.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect();
+        let pixels: Vec<bool> = code
+            .to_colors()
+            .iter()
+            .map(|c| *c == qrcode::Color::Dark)
+            .collect();
         Ok(serde_json::json!({"link": link, "size": size, "pixels": pixels}))
     })
     .await
@@ -812,9 +909,15 @@ struct CreateInboundRef {
 }
 
 #[route(POST "/api/create_server_inbound")]
-async fn api_create_server_inbound(cx: &Cx, Json(input): Json<CreateInboundRef>) -> Result<Json<serde_json::Value>> {
+async fn api_create_server_inbound(
+    cx: &Cx,
+    Json(input): Json<CreateInboundRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
-    match blocking(move || vpn_core::create_server_inbound(&input.server_id, &input.template_id, &input.params)).await
+    match blocking(move || {
+        vpn_core::create_server_inbound(&input.server_id, &input.template_id, &input.params)
+    })
+    .await
     {
         Ok(id) => Ok(ok_data(serde_json::json!(id))),
         Err(e) => Ok(api_err(e)),
@@ -829,9 +932,14 @@ struct DeleteInboundRef {
 }
 
 #[route(POST "/api/delete_inbound")]
-async fn api_delete_inbound(cx: &Cx, Json(input): Json<DeleteInboundRef>) -> Result<Json<serde_json::Value>> {
+async fn api_delete_inbound(
+    cx: &Cx,
+    Json(input): Json<DeleteInboundRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
-    match blocking(move || vpn_core::delete_server_inbound(&input.server_id, input.inbound_id)).await {
+    match blocking(move || vpn_core::delete_server_inbound(&input.server_id, input.inbound_id))
+        .await
+    {
         Ok(m) => Ok(ok_data(serde_json::Value::String(m))),
         Err(e) => Ok(api_err(e)),
     }
@@ -840,11 +948,16 @@ async fn api_delete_inbound(cx: &Cx, Json(input): Json<DeleteInboundRef>) -> Res
 #[route(POST "/api/list_inbound_templates")]
 async fn api_list_inbound_templates(cx: &Cx) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
-    Ok(ok_data(serde_json::to_value(vpn_core::list_inbound_templates()).unwrap_or_default()))
+    Ok(ok_data(
+        serde_json::to_value(vpn_core::list_inbound_templates()).unwrap_or_default(),
+    ))
 }
 
 #[route(POST "/api/server_warp_status")]
-async fn api_server_warp_status(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_server_warp_status(
+    cx: &Cx,
+    Json(input): Json<ServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::warp_status_for_server(&input.server_id)).await {
         Ok(on) => Ok(ok_data(serde_json::json!(on))),
@@ -853,7 +966,10 @@ async fn api_server_warp_status(cx: &Cx, Json(input): Json<ServerRef>) -> Result
 }
 
 #[route(POST "/api/enable_server_warp")]
-async fn api_enable_server_warp(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_enable_server_warp(
+    cx: &Cx,
+    Json(input): Json<ServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::enable_warp_for_server(&input.server_id)).await {
         Ok(m) => Ok(ok_data(serde_json::Value::String(m))),
@@ -910,7 +1026,10 @@ async fn api_push_client(cx: &Cx, Json(input): Json<ClientRef>) -> Result<Json<s
 }
 
 #[route(POST "/api/disable_server_warp")]
-async fn api_disable_server_warp(cx: &Cx, Json(input): Json<ServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_disable_server_warp(
+    cx: &Cx,
+    Json(input): Json<ServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::disable_warp_for_server(&input.server_id)).await {
         Ok(m) => Ok(ok_data(serde_json::Value::String(m))),
@@ -957,7 +1076,10 @@ struct SaveServerRef {
 }
 
 #[route(POST "/api/save_server")]
-async fn api_save_server(cx: &Cx, Json(input): Json<SaveServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_save_server(
+    cx: &Cx,
+    Json(input): Json<SaveServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || {
         let ssh_key = input.ssh_key.filter(|k| !k.is_empty());
@@ -965,7 +1087,12 @@ async fn api_save_server(cx: &Cx, Json(input): Json<SaveServerRef>) -> Result<Js
             let unchanged = input
                 .id
                 .as_deref()
-                .and_then(|i| vpn_core::list_servers().ok()?.into_iter().find(|s| s.id == i))
+                .and_then(|i| {
+                    vpn_core::list_servers()
+                        .ok()?
+                        .into_iter()
+                        .find(|s| s.id == i)
+                })
                 .and_then(|s| s.panel.ssh_key)
                 .as_deref()
                 == Some(name.as_str());
@@ -1000,7 +1127,10 @@ struct DeleteServerRef {
 }
 
 #[route(POST "/api/delete_server")]
-async fn api_delete_server(cx: &Cx, Json(input): Json<DeleteServerRef>) -> Result<Json<serde_json::Value>> {
+async fn api_delete_server(
+    cx: &Cx,
+    Json(input): Json<DeleteServerRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::delete_server(&input.server_id)).await {
         Ok(()) => Ok(ok_data(serde_json::Value::Null)),
@@ -1027,10 +1157,18 @@ struct PinRef {
 }
 
 #[route(POST "/api/set_profile_pinned")]
-async fn api_set_profile_pinned(cx: &Cx, Json(input): Json<PinRef>) -> Result<Json<serde_json::Value>> {
+async fn api_set_profile_pinned(
+    cx: &Cx,
+    Json(input): Json<PinRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || {
-        vpn_core::set_profile_pinned(&input.server_id, input.inbound_id, &input.email, input.pinned)
+        vpn_core::set_profile_pinned(
+            &input.server_id,
+            input.inbound_id,
+            &input.email,
+            input.pinned,
+        )
     })
     .await
     {
@@ -1055,7 +1193,10 @@ struct GroupNameRef {
 }
 
 #[route(POST "/api/create_profile_group")]
-async fn api_create_profile_group(cx: &Cx, Json(input): Json<GroupNameRef>) -> Result<Json<serde_json::Value>> {
+async fn api_create_profile_group(
+    cx: &Cx,
+    Json(input): Json<GroupNameRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::groups::create_profile_group(&input.name)).await {
         Ok(g) => Ok(ok_data(serde_json::to_value(g).unwrap_or_default())),
@@ -1070,7 +1211,10 @@ struct RenameGroupRef {
 }
 
 #[route(POST "/api/rename_profile_group")]
-async fn api_rename_profile_group(cx: &Cx, Json(input): Json<RenameGroupRef>) -> Result<Json<serde_json::Value>> {
+async fn api_rename_profile_group(
+    cx: &Cx,
+    Json(input): Json<RenameGroupRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::groups::rename_profile_group(&input.id, &input.name)).await {
         Ok(()) => Ok(ok_data(serde_json::Value::Null)),
@@ -1084,7 +1228,10 @@ struct DeleteGroupRef {
 }
 
 #[route(POST "/api/delete_profile_group")]
-async fn api_delete_profile_group(cx: &Cx, Json(input): Json<DeleteGroupRef>) -> Result<Json<serde_json::Value>> {
+async fn api_delete_profile_group(
+    cx: &Cx,
+    Json(input): Json<DeleteGroupRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     match blocking(move || vpn_core::groups::delete_profile_group(&input.id)).await {
         Ok(()) => Ok(ok_data(serde_json::Value::Null)),
@@ -1099,9 +1246,16 @@ struct MoveGroupRef {
 }
 
 #[route(POST "/api/move_profile_to_group")]
-async fn api_move_profile_to_group(cx: &Cx, Json(input): Json<MoveGroupRef>) -> Result<Json<serde_json::Value>> {
+async fn api_move_profile_to_group(
+    cx: &Cx,
+    Json(input): Json<MoveGroupRef>,
+) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
-    match blocking(move || vpn_core::groups::move_profile_to_group(&input.member, input.group.as_deref())).await {
+    match blocking(move || {
+        vpn_core::groups::move_profile_to_group(&input.member, input.group.as_deref())
+    })
+    .await
+    {
         Ok(()) => Ok(ok_data(serde_json::Value::Null)),
         Err(e) => Ok(api_err(e)),
     }
@@ -1111,8 +1265,14 @@ async fn api_move_profile_to_group(cx: &Cx, Json(input): Json<MoveGroupRef>) -> 
 async fn api_get_probe_results(cx: &Cx) -> Result<Json<serde_json::Value>> {
     guard_post(cx)?;
     Ok(ok_data(
-        serde_json::to_value(probes().store.snapshot().into_iter().collect::<HashMap<_, _>>())
-            .unwrap_or_default(),
+        serde_json::to_value(
+            probes()
+                .store
+                .snapshot()
+                .into_iter()
+                .collect::<HashMap<_, _>>(),
+        )
+        .unwrap_or_default(),
     ))
 }
 

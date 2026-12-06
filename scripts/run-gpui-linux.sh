@@ -6,7 +6,7 @@
 # View: DISPLAY=:98 scrot shot.png | Click: x11vnc -display :98 -localhost, then VNC to this host.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${VPN_GPUI_BIN:-$ROOT/gpui-client/target/release/vpn-gpui}"
+APP="${VPN_GPUI_BIN:-$ROOT/target/release/vpn-gpui}"
 [ -x "$APP" ] || { echo "build first: cargo build --release --manifest-path gpui-client/Cargo.toml" >&2; exit 1; }
 if ! DISPLAY=:98 xdpyinfo >/dev/null 2>&1; then
   echo "starting dummy Xorg :98"

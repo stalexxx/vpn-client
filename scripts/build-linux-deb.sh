@@ -10,7 +10,7 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/gpui-client/Cargo.toml" | 
 
 echo "== building vpn-gpui $VERSION"
 (cd "$ROOT/gpui-client" && cargo build --release)
-BIN="$ROOT/gpui-client/target/release/vpn-gpui"
+BIN="$ROOT/target/release/vpn-gpui"
 [ -x "$BIN" ] || { echo "build produced no binary" >&2; exit 1; }
 
 STAGE="$(mktemp -d)"

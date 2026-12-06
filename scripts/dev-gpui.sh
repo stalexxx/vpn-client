@@ -14,7 +14,7 @@ while true; do
   before="$(snapshot | shasum -a 256 | cut -d' ' -f1)"
   if ! cargo build --manifest-path gpui-client/Cargo.toml; then echo 'Build failed; waiting for another source change.'; fi
   proc=""
-  if [ -x gpui-client/target/debug/vpn-gpui ]; then VPN_CLIENT_DEV_SOCKET="$VPN_CLIENT_DEV_SOCKET" gpui-client/target/debug/vpn-gpui & proc=$!; fi
+  if [ -x target/debug/vpn-gpui ]; then VPN_CLIENT_DEV_SOCKET="$VPN_CLIENT_DEV_SOCKET" target/debug/vpn-gpui & proc=$!; fi
   while true; do
     sleep 1
     after="$(snapshot | shasum -a 256 | cut -d' ' -f1)"

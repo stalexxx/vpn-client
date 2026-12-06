@@ -8,7 +8,7 @@ topcoat = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
 vpn-core = { path = ".." }
 getrandom = "0.3"

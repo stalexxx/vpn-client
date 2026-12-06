@@ -33,8 +33,8 @@ if [ "${UNIVERSAL:-0}" = 1 ]; then
     (cd "$ROOT/gpui-client" && cargo build --release --target "$t")
   done
   mkdir -p "$STAGE/bin"
-  lipo -create -output "$STAGE/bin/admin" "$ROOT/src-tauri/target/aarch64-apple-darwin/release/vpn-desktop" "$ROOT/src-tauri/target/x86_64-apple-darwin/release/vpn-desktop"
-  lipo -create -output "$STAGE/bin/app" "$ROOT/gpui-client/target/aarch64-apple-darwin/release/vpn-gpui" "$ROOT/gpui-client/target/x86_64-apple-darwin/release/vpn-gpui"
+  lipo -create -output "$STAGE/bin/admin" "$ROOT/target/aarch64-apple-darwin/release/vpn-desktop" "$ROOT/target/x86_64-apple-darwin/release/vpn-desktop"
+  lipo -create -output "$STAGE/bin/app" "$ROOT/target/aarch64-apple-darwin/release/vpn-gpui" "$ROOT/target/x86_64-apple-darwin/release/vpn-gpui"
   lipo -create -output "$STAGE/bin/helper" "$ROOT/target/aarch64-apple-darwin/release/vpn-tun-helper" "$ROOT/target/x86_64-apple-darwin/release/vpn-tun-helper"
   lipo -create -output "$STAGE/bin/mcp" "$ROOT/target/aarch64-apple-darwin/release/vpn-core" "$ROOT/target/x86_64-apple-darwin/release/vpn-core"
   lipo -create -output "$STAGE/bin/xray" "$XRAY_BIN" "$XRAY_X86_64"
@@ -47,7 +47,7 @@ else
   (cd "$ROOT/src-tauri" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} --features tauri/custom-protocol,admin-only)
   (cd "$ROOT/gpui-client" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"})
   TARGET_DIR="${TARGET:+$TARGET/}"
-  ADMIN_BIN="$ROOT/src-tauri/target/${TARGET_DIR}release/vpn-desktop"; APP_BIN="$ROOT/gpui-client/target/${TARGET_DIR}release/vpn-gpui"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
+  ADMIN_BIN="$ROOT/target/${TARGET_DIR}release/vpn-desktop"; APP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-gpui"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
 fi
 
 APP="$STAGE/root/Applications/VPNClientGPUI.app"

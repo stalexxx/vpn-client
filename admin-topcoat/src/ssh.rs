@@ -26,10 +26,7 @@ impl Askpass {
                 .unwrap_or(0)
         ));
         std::fs::create_dir(&dir).map_err(|_| "Не удалось подготовить вход по паролю")?;
-        let _ = std::fs::set_permissions(
-            &dir,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        );
+        let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         let path = dir.join("askpass.sh");
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -168,7 +165,7 @@ pub(crate) fn auth_hint(error: String) -> String {
         error
     }
 }
- /// Verifies SSH login to `target` (password and/or key). Blocking: run inside
+/// Verifies SSH login to `target` (password and/or key). Blocking: run inside
 /// `spawn_blocking`.
 pub fn check_ssh_blocking(
     target: &str,
@@ -183,10 +180,7 @@ pub fn check_ssh_blocking(
         return Err("Недопустимый SSH-пароль".into());
     }
     let ssh_key = ssh_key.filter(|k| !k.is_empty());
-    if let Some(name) = ssh_key
-        .as_ref()
-        .filter(|n| **n != vpn_core::SYSTEM_SSH_KEY)
-    {
+    if let Some(name) = ssh_key.as_ref().filter(|n| **n != vpn_core::SYSTEM_SSH_KEY) {
         vpn_core::resolve_ssh_key(name)?;
     }
     let askpass = password.as_deref().map(|_| Askpass::create()).transpose()?;
@@ -227,9 +221,7 @@ pub fn add_ssh_key_blocking(
         return Err("Некорректная SSH-цель".into());
     }
     if !valid_password(password) {
-        return Err(
-            "Введите SSH-пароль (не более 256 символов, без переносов строк).".into(),
-        );
+        return Err("Введите SSH-пароль (не более 256 символов, без переносов строк).".into());
     }
     let ssh_key = ssh_key.filter(|k| !k.is_empty());
     let (name, public_key) = if ssh_key.as_deref() == Some(vpn_core::SYSTEM_SSH_KEY) {
@@ -272,8 +264,8 @@ pub fn add_ssh_key_blocking(
         .wait_with_output()
         .map_err(|e| format!("Ошибка SSH: {e}"))?;
     if !output.status.success() || write_result.is_err() {
-        let error = strip_ansi(&String::from_utf8_lossy(&output.stderr))
-            .replace(password, "[скрыто]");
+        let error =
+            strip_ansi(&String::from_utf8_lossy(&output.stderr)).replace(password, "[скрыто]");
         return Err(auth_hint(if error.trim().is_empty() {
             "Не удалось добавить ключ на сервер.".into()
         } else {

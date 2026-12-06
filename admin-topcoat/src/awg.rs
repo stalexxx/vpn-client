@@ -19,12 +19,12 @@ use std::future::Future;
 use vpn_core::amnezia::{AwgClient, AwgServer};
 
 use topcoat::{
-    Result,
-    asset::{Asset, asset},
+    asset::{asset, Asset},
     context::Cx,
     router::{content::Json, page, route},
     runtime::shard,
-    view::{View, component, view},
+    view::{component, view, View},
+    Result,
 };
 
 const AWG_CSS: Asset = asset!("../../ui/admin-gpui.css");
@@ -217,7 +217,12 @@ async fn load_detail(id: &str) -> Result<Detail, String> {
 /// `/servers/{id}` tab embeds the same data via the JSON API.
 #[page("/awg")]
 pub async fn awg_page(cx: &Cx) -> Result<impl View + '_> {
-    let query: AwgQuery = topcoat::router::parse_query_params(cx).unwrap_or(AwgQuery { server: None, target: None, name: None, key: None });
+    let query: AwgQuery = topcoat::router::parse_query_params(cx).unwrap_or(AwgQuery {
+        server: None,
+        target: None,
+        name: None,
+        key: None,
+    });
     let prefill_target = query.target.clone().unwrap_or_default();
     let prefill_name = query.name.clone().unwrap_or_default();
     let prefill_key = query.key.clone().unwrap_or_default();
@@ -238,7 +243,10 @@ pub async fn awg_page(cx: &Cx) -> Result<impl View + '_> {
         .await
         .unwrap_or_default();
     let title = match &selected_id {
-        Some(id) => servers.iter().find(|s| &s.id == id).map(|s| format!("AmneziaWG · {}", s.name)),
+        Some(id) => servers
+            .iter()
+            .find(|s| &s.id == id)
+            .map(|s| format!("AmneziaWG · {}", s.name)),
         _ => None,
     }
     .unwrap_or_else(|| "AmneziaWG + WARP".to_string());
@@ -354,7 +362,13 @@ async fn awg_detail(cx: &Cx, server_id: String) -> Result<impl View + '_> {
     let rows: Vec<(String, String, bool)> = d
         .clients
         .iter()
-        .map(|c| (c.name.clone(), c.address.clone(), d.pinned.iter().any(|p| p == &c.name)))
+        .map(|c| {
+            (
+                c.name.clone(),
+                c.address.clone(),
+                d.pinned.iter().any(|p| p == &c.name),
+            )
+        })
         .collect();
     Ok(view! {
         <section class="tab-panel">
@@ -422,7 +436,10 @@ async fn client_row(
 }
 
 fn warp_handshake(status: &str) -> String {
-    match status.lines().find_map(|l| l.strip_prefix("latest handshake: ")) {
+    match status
+        .lines()
+        .find_map(|l| l.strip_prefix("latest handshake: "))
+    {
         Some(when) => format!("WARP: рукопожатие {when}."),
         None => "WARP: рукопожатия ещё не было — проверьте сервер.".to_string(),
     }
@@ -452,9 +469,7 @@ async fn install_log_view(cx: &Cx) -> Result<impl View + use<'_>> {
 const APP_JS: &str = include_str!("awg_app.js");
 
 #[route(GET "/awg/app.js")]
-pub async fn awg_app_js(
-    cx: &Cx,
-) -> Result<topcoat::router::content::Js<&'static str>> {
+pub async fn awg_app_js(cx: &Cx) -> Result<topcoat::router::content::Js<&'static str>> {
     let _ = cx;
     Ok(topcoat::router::content::Js(APP_JS))
 }
@@ -637,7 +652,11 @@ pub async fn api_awg_set_pinned(
         let server = vpn_core::amnezia::find_server(&req.id)?;
         let conf = vpn_core::amnezia::client_config(&server, &req.client)?;
         let name = format!("{} · {}", server.name, req.client);
-        vpn_core::pin_awg_client(&source, &vpn_core::awglink::conf_to_link(&conf, Some(&name))?, &name)
+        vpn_core::pin_awg_client(
+            &source,
+            &vpn_core::awglink::conf_to_link(&conf, Some(&name))?,
+            &name,
+        )
     })
     .await
     {

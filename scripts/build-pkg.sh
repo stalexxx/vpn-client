@@ -28,7 +28,7 @@ if [ "${UNIVERSAL:-0}" = 1 ]; then
     (cd "$ROOT/src-tauri" && cargo build --release --target "$t" --features tauri/custom-protocol)
   done
   mkdir -p "$STAGE/bin"
-  lipo -create -output "$STAGE/bin/app" "$ROOT/src-tauri/target/aarch64-apple-darwin/release/vpn-desktop" "$ROOT/src-tauri/target/x86_64-apple-darwin/release/vpn-desktop"
+  lipo -create -output "$STAGE/bin/app" "$ROOT/target/aarch64-apple-darwin/release/vpn-desktop" "$ROOT/target/x86_64-apple-darwin/release/vpn-desktop"
   lipo -create -output "$STAGE/bin/helper" "$ROOT/target/aarch64-apple-darwin/release/vpn-tun-helper" "$ROOT/target/x86_64-apple-darwin/release/vpn-tun-helper"
   lipo -create -output "$STAGE/bin/mcp" "$ROOT/target/aarch64-apple-darwin/release/vpn-core" "$ROOT/target/x86_64-apple-darwin/release/vpn-core"
   lipo -create -output "$STAGE/bin/xray" "$XRAY_BIN" "$XRAY_X86_64"
@@ -40,7 +40,7 @@ else
   (cd "$ROOT" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} --bin vpn-tun-helper --bin vpn-core)
   (cd "$ROOT/src-tauri" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} --features tauri/custom-protocol)
   TARGET_DIR="${TARGET:+$TARGET/}"
-  APP_BIN="$ROOT/src-tauri/target/${TARGET_DIR}release/vpn-desktop"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
+  APP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-desktop"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
 fi
 
 APP="$STAGE/root/Applications/VPNClient.app"

@@ -1,6 +1,6 @@
 [package]
 name = "vpn-desktop"
-version = "0.3.37"
+version = "0.4.0"
 edition = "2021"
 
 [features]
@@ -14,7 +14,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 vpn-core = { path = ".." }
 serde_json = "1"
 tempfile = "3"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15.0", default-features = false }
 
 serde = { version = "1", features = ["derive"] }
 url = "2"

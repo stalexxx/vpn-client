@@ -47,15 +47,15 @@ use std::sync::{Arc, Mutex};
 use std::future::Future;
 
 use topcoat::{
-    Error, Result,
     context::Cx,
     dev,
     router::{content::Json, error::bad_request, page, query_params, route},
-    runtime::{self, Event, Signal, connected, procedure, shard, signal},
-    view::{Unescaped, View, emit, live, view},
+    runtime::{self, connected, procedure, shard, signal, Event, Signal},
+    view::{emit, live, view, Unescaped, View},
+    Error, Result,
 };
 
-use crate::app::{ADMIN_CSS, csrf_token};
+use crate::app::{csrf_token, ADMIN_CSS};
 
 // ---------------------------------------------------------------------------
 // Install progress state (ported from `src-tauri/src/install.rs`, no tauri).
@@ -132,7 +132,9 @@ impl Drop for Askpass {
 fn valid_password(password: &str) -> bool {
     !password.is_empty()
         && password.len() <= 256
-        && !password.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
+        && !password
+            .chars()
+            .any(|c| c == '\0' || c == '\n' || c == '\r')
 }
 
 /// ssh command for `target`. Key login requires a previously verified host key.
@@ -291,9 +293,7 @@ fn merge_install_result(progress: &mut Progress, contents: &str) {
             "XUI_PASSWORD" if progress.password.is_none() => {
                 progress.password = Some(value.to_owned())
             }
-            "XUI_API_TOKEN" if progress.token.is_none() => {
-                progress.token = Some(value.to_owned())
-            }
+            "XUI_API_TOKEN" if progress.token.is_none() => progress.token = Some(value.to_owned()),
             "XUI_ACCESS_URL" if progress.url.is_none() => {
                 if let Ok(url) = url::Url::parse(value) {
                     if ["http", "https"].contains(&url.scheme())
@@ -437,12 +437,16 @@ fn spawn_install(
                 });
                 let status = child.wait();
                 let needs_result = status.as_ref().is_ok_and(|s| s.success())
-                    && state.0.lock().map(|p| {
-                        p.username.is_none()
-                            || p.password.is_none()
-                            || p.token.is_none()
-                            || p.url.is_none()
-                    }).unwrap_or(false);
+                    && state
+                        .0
+                        .lock()
+                        .map(|p| {
+                            p.username.is_none()
+                                || p.password.is_none()
+                                || p.token.is_none()
+                                || p.url.is_none()
+                        })
+                        .unwrap_or(false);
                 if needs_result {
                     let result = ssh_command(
                         password.as_deref(),
@@ -567,7 +571,9 @@ fn spawn_install(
                         Ok(s) if s.success() => "Установка завершена.".to_owned(),
                         Ok(s) => format!(
                             "Установка завершилась с ошибкой: код {}.",
-                            s.code().map(|c| c.to_string()).unwrap_or_else(|| "нет".into())
+                            s.code()
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "нет".into())
                         ),
                         Err(_) => "Не удалось получить результат установки.".into(),
                     };
@@ -624,7 +630,10 @@ fn check_install_args(
 }
 
 #[route(POST "/api/install_panel")]
-async fn install_panel(cx: &Cx, Json(input): Json<InstallPanelBody>) -> Result<Json<serde_json::Value>> {
+async fn install_panel(
+    cx: &Cx,
+    Json(input): Json<InstallPanelBody>,
+) -> Result<Json<serde_json::Value>> {
     crate::app::guard_post(cx)?;
     let password = input.password.filter(|p| !p.is_empty());
     let ssh_key = input.ssh_key.filter(|k| !k.is_empty());
@@ -641,9 +650,7 @@ async fn install_panel(cx: &Cx, Json(input): Json<InstallPanelBody>) -> Result<J
         }
         *p = Progress {
             running: true,
-            log: vec![
-                "Подключаемся по SSH и запускаем официальный установщик 3x-ui…".into(),
-            ],
+            log: vec!["Подключаемся по SSH и запускаем официальный установщик 3x-ui…".into()],
             ..Progress::default()
         };
     }
@@ -732,9 +739,8 @@ async fn save_wizard_server(
     Json(input): Json<SaveServerBody>,
 ) -> Result<Json<vpn_core::Server>> {
     crate::app::guard_post(cx)?;
-    let server =
-        vpn_core::save_wizard_server(&input.wizard_id, input.panel, input.country)
-            .map_err(bad_request)?;
+    let server = vpn_core::save_wizard_server(&input.wizard_id, input.panel, input.country)
+        .map_err(bad_request)?;
     Ok(Json(server))
 }
 
@@ -751,11 +757,12 @@ async fn list_wizard_inbounds(
     Json(input): Json<PanelBody>,
 ) -> Result<Json<serde_json::Value>> {
     crate::app::guard_post(cx)?;
-    let inbounds =
-        tokio::task::spawn_blocking(move || vpn_core::list_wizard_inbounds(&input.wizard_id, &input.panel))
-            .await
-            .map_err(|e| Error::msg(e.to_string()))?
-            .map_err(bad_request)?;
+    let inbounds = tokio::task::spawn_blocking(move || {
+        vpn_core::list_wizard_inbounds(&input.wizard_id, &input.panel)
+    })
+    .await
+    .map_err(|e| Error::msg(e.to_string()))?
+    .map_err(bad_request)?;
     Ok(Json(inbounds))
 }
 
@@ -805,7 +812,12 @@ async fn create_wizard_client(
     Json(input): Json<CreateClientBody>,
 ) -> Result<Json<serde_json::Value>> {
     crate::app::guard_post(cx)?;
-    let CreateClientBody { wizard_id, panel, inbound_id, email } = input;
+    let CreateClientBody {
+        wizard_id,
+        panel,
+        inbound_id,
+        email,
+    } = input;
     let message = tokio::task::spawn_blocking(move || {
         vpn_core::create_wizard_client(&wizard_id, &panel, inbound_id, &email)?;
         Ok::<_, String>(format!("Клиент {email} создан."))
@@ -844,8 +856,13 @@ async fn wizard_client_qr(cx: &Cx) -> Result<Json<serde_json::Value>> {
         panel_host: query.panel_host.clone(),
         ssh_key: query.ssh_key.clone(),
     };
-    let link = vpn_core::wizard_client_share_link(&query.wizard_id, &panel, query.inbound_id, &query.email)
-        .map_err(bad_request)?;
+    let link = vpn_core::wizard_client_share_link(
+        &query.wizard_id,
+        &panel,
+        query.inbound_id,
+        &query.email,
+    )
+    .map_err(bad_request)?;
     let code = qrcode::QrCode::new(link.as_bytes()).map_err(|e| Error::msg(e.to_string()))?;
     let size = code.width();
     let pixels: Vec<bool> = code
@@ -853,7 +870,9 @@ async fn wizard_client_qr(cx: &Cx) -> Result<Json<serde_json::Value>> {
         .iter()
         .map(|c| *c == qrcode::Color::Dark)
         .collect();
-    Ok(Json(serde_json::json!({"link": link, "size": size, "pixels": pixels})))
+    Ok(Json(
+        serde_json::json!({"link": link, "size": size, "pixels": pixels}),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -908,7 +927,8 @@ fn resolve_token(state: &InstallState, token_input: &str) -> Result<String, Stri
             .clone()
             .filter(|t| !t.is_empty())
             .ok_or_else(|| {
-                "API-токен неизвестен: дождитесь конца установки или вставьте токен вручную".to_owned()
+                "API-токен неизвестен: дождитесь конца установки или вставьте токен вручную"
+                    .to_owned()
             })
     } else {
         Ok(token_input.trim().to_owned())
@@ -932,15 +952,23 @@ async fn wiz_start_install(
         return Ok("Укажите SSH-цель в формате root@хост или root@хост:порт".into());
     }
     let ssh_key = ssh_key.trim().to_owned();
-    let ssh_key = if ssh_key.is_empty() { None } else { Some(ssh_key) };
+    let ssh_key = if ssh_key.is_empty() {
+        None
+    } else {
+        Some(ssh_key)
+    };
     if let Some(p) = &password {
         if !valid_password(p) {
             return Ok(
-                "Пароль не должен быть пустым, длиннее 256 символов или содержать переводы строк".into(),
+                "Пароль не должен быть пустым, длиннее 256 символов или содержать переводы строк"
+                    .into(),
             );
         }
     }
-    if let Some(name) = ssh_key.as_deref().filter(|n| *n != vpn_core::SYSTEM_SSH_KEY) {
+    if let Some(name) = ssh_key
+        .as_deref()
+        .filter(|n| *n != vpn_core::SYSTEM_SSH_KEY)
+    {
         if let Err(e) = vpn_core::resolve_ssh_key(name) {
             return Ok(e);
         }
@@ -957,9 +985,7 @@ async fn wiz_start_install(
         }
         *p = Progress {
             running: true,
-            log: vec![
-                "Подключаемся по SSH и запускаем официальный установщик 3x-ui…".into(),
-            ],
+            log: vec!["Подключаемся по SSH и запускаем официальный установщик 3x-ui…".into()],
             ..Progress::default()
         };
     }
@@ -1021,9 +1047,12 @@ async fn wiz_default_sni(cx: &Cx, target: String) -> Result<String> {
     .trim_matches(|c| c == '[' || c == ']');
     let octets: Vec<&str> = host.split('.').collect();
     if octets.len() == 4
-        && octets
-            .iter()
-            .all(|o| !o.is_empty() && o.len() <= 3 && o.bytes().all(|b| b.is_ascii_digit()) && o.parse::<u8>().is_ok())
+        && octets.iter().all(|o| {
+            !o.is_empty()
+                && o.len() <= 3
+                && o.bytes().all(|b| b.is_ascii_digit())
+                && o.parse::<u8>().is_ok()
+        })
     {
         return Ok(format!("{}.sslip.io", octets.join("-")));
     }
@@ -1032,7 +1061,6 @@ async fn wiz_default_sni(cx: &Cx, target: String) -> Result<String> {
     }
     Ok(String::new())
 }
-
 
 /// Stages the panel token and remembers the panel for the later steps.
 #[procedure]
@@ -1270,7 +1298,6 @@ async fn install_log(cx: &Cx) -> Result<impl View + '_> {
     })
 }
 
-
 /// Existing inbounds for the staged panel. Re-renders when `revision` is
 /// bumped (after staging / creating an inbound).
 #[shard]
@@ -1283,30 +1310,29 @@ async fn inbound_select(
     let _ = revision.get();
     let state = install_state(cx);
     let wizard_id = wiz_id.get();
-    let loaded = tokio::task::spawn_blocking(move || -> Result<Vec<(u64, String, String, u32)>, String> {
-        let panel = state
-            .0
-            .lock()
-            .map_err(|_| "Состояние установки недоступно".to_owned())?
-            .panel
-            .clone()
-            .ok_or_else(|| "Сначала нажмите «Далее» на шаге установки.".to_owned())?;
-        let value = vpn_core::list_wizard_inbounds(&wizard_id, &panel)?;
-        let mut out = Vec::new();
-        for item in value
-            .as_array()
-            .ok_or("Некорректный список inbound-ов")?
-        {
-            out.push((
-                item["id"].as_u64().unwrap_or(0),
-                item["remark"].as_str().unwrap_or("Inbound").to_owned(),
-                item["protocol"].as_str().unwrap_or("").to_owned(),
-                item["port"].as_u64().unwrap_or(0) as u32,
-            ));
-        }
-        Ok(out)
-    })
-    .await;
+    let loaded =
+        tokio::task::spawn_blocking(move || -> Result<Vec<(u64, String, String, u32)>, String> {
+            let panel = state
+                .0
+                .lock()
+                .map_err(|_| "Состояние установки недоступно".to_owned())?
+                .panel
+                .clone()
+                .ok_or_else(|| "Сначала нажмите «Далее» на шаге установки.".to_owned())?;
+            let value = vpn_core::list_wizard_inbounds(&wizard_id, &panel)?;
+            let mut out = Vec::new();
+            for item in value.as_array().ok_or("Некорректный список inbound-ов")?
+            {
+                out.push((
+                    item["id"].as_u64().unwrap_or(0),
+                    item["remark"].as_str().unwrap_or("Inbound").to_owned(),
+                    item["protocol"].as_str().unwrap_or("").to_owned(),
+                    item["port"].as_u64().unwrap_or(0) as u32,
+                ));
+            }
+            Ok(out)
+        })
+        .await;
     let (items, error): (Vec<(u64, String, String, u32)>, Option<String>) = match loaded {
         Ok(Ok(items)) => (items, None),
         Ok(Err(e)) => (Vec::new(), Some(e)),
@@ -1373,29 +1399,27 @@ async fn client_qr(
         if email_val.trim().is_empty() {
             (None, String::new(), None)
         } else {
-            match tokio::task::spawn_blocking(
-                move || -> Result<(String, String), String> {
-                    let panel = state
-                        .0
-                        .lock()
-                        .map_err(|_| "Состояние установки недоступно".to_owned())?
-                        .panel
-                        .clone()
-                        .ok_or_else(|| "Сначала завершите шаг установки.".to_owned())?;
-                    let inbound_id: u64 = inbound_val
-                        .trim()
-                        .parse()
-                        .map_err(|_| "Выберите inbound из списка".to_owned())?;
-                    let link = vpn_core::wizard_client_share_link(
-                        &wizard_id,
-                        &panel,
-                        inbound_id,
-                        email_val.trim(),
-                    )?;
-                    let img = qr_data_url(&link)?;
-                    Ok((img, link))
-                },
-            )
+            match tokio::task::spawn_blocking(move || -> Result<(String, String), String> {
+                let panel = state
+                    .0
+                    .lock()
+                    .map_err(|_| "Состояние установки недоступно".to_owned())?
+                    .panel
+                    .clone()
+                    .ok_or_else(|| "Сначала завершите шаг установки.".to_owned())?;
+                let inbound_id: u64 = inbound_val
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Выберите inbound из списка".to_owned())?;
+                let link = vpn_core::wizard_client_share_link(
+                    &wizard_id,
+                    &panel,
+                    inbound_id,
+                    email_val.trim(),
+                )?;
+                let img = qr_data_url(&link)?;
+                Ok((img, link))
+            })
             .await
             {
                 Ok(Ok((img, link))) => (Some(img), link, None),
@@ -1475,11 +1499,9 @@ async fn wizard(cx: &Cx) -> Result<impl View + '_> {
     )
     .await
     .map_err(|e| Error::msg(e.to_string()))?;
-    let (prefill_name, prefill_target, prefill_key, prefill_country) = prefill
-        .unwrap_or_default();
+    let (prefill_name, prefill_target, prefill_key, prefill_country) = prefill.unwrap_or_default();
     let first_template = templates.first();
-    let wizard_id_value =
-        vpn_core::new_wizard_id().unwrap_or_else(|_| "0".repeat(32));
+    let wizard_id_value = vpn_core::new_wizard_id().unwrap_or_else(|_| "0".repeat(32));
 
     let step = signal(cx, || 0usize);
     let status = signal(cx, String::new);
@@ -1489,7 +1511,11 @@ async fn wizard(cx: &Cx) -> Result<impl View + '_> {
     let name = signal(cx, || prefill_name);
     let country = signal(cx, || prefill_country);
     let target = signal(cx, || prefill_target);
-    let auth_default = if prefill_key.is_empty() { "password" } else { "key" };
+    let auth_default = if prefill_key.is_empty() {
+        "password"
+    } else {
+        "key"
+    };
     let ssh_key = signal(cx, || prefill_key);
     let auth = signal(cx, || auth_default.to_owned());
     let password = signal(cx, String::new);
@@ -1497,9 +1523,15 @@ async fn wizard(cx: &Cx) -> Result<impl View + '_> {
     let url_in = signal(cx, String::new);
     let token_in = signal(cx, String::new);
     let choice = signal(cx, || "new".to_owned());
-    let template = signal(cx, || first_template.map(|t| t.0.clone()).unwrap_or_default());
-    let remark = signal(cx, || first_template.map(|t| t.3.clone()).unwrap_or_default());
-    let port = signal(cx, || first_template.map(|t| t.4.to_string()).unwrap_or_default());
+    let template = signal(cx, || {
+        first_template.map(|t| t.0.clone()).unwrap_or_default()
+    });
+    let remark = signal(cx, || {
+        first_template.map(|t| t.3.clone()).unwrap_or_default()
+    });
+    let port = signal(cx, || {
+        first_template.map(|t| t.4.to_string()).unwrap_or_default()
+    });
     let sni = signal(cx, String::new);
     let path_in = signal(cx, || "/".to_owned());
     let email = signal(cx, String::new);

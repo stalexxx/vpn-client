@@ -41,16 +41,17 @@ use std::sync::{LazyLock, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use topcoat::{
-    Result,
-    asset::{Asset, AssetBundle, RouterBuilderAssetExt, asset},
+    asset::{asset, Asset, AssetBundle, RouterBuilderAssetExt},
     context::Cx,
     dev,
     router::{
-        Router, RouterBuilder, RouterBuilderDiscoverExt, content::Json, error::forbidden,
-        header, module_router, page, parse_query_params, request::headers, response::response_headers, route,
+        content::Json, error::forbidden, header, module_router, page, parse_query_params,
+        request::headers, response::response_headers, route, Router, RouterBuilder,
+        RouterBuilderDiscoverExt,
     },
     runtime::RuntimeLayer,
-    view::{Unescaped, View, component, view},
+    view::{component, view, Unescaped, View},
+    Result,
 };
 
 // Reuse the Tauri admin look verbatim (path is relative to this file).
@@ -176,10 +177,7 @@ pub fn guard_post(cx: &Cx) -> Result<()> {
 }
 
 fn set_csrf_cookie(cx: &Cx) {
-    let value = format!(
-        "vpn_admin_csrf={}; Path=/; SameSite=Strict",
-        csrf_token()
-    );
+    let value = format!("vpn_admin_csrf={}; Path=/; SameSite=Strict", csrf_token());
     if let Ok(value) = header::HeaderValue::from_str(&value) {
         response_headers(cx).append(header::SET_COOKIE, value);
     }
@@ -323,9 +321,9 @@ fn build_entries(
                         .unwrap_or(false)
                 })
                 .map(panel_view);
-            let node = awg.iter().find(|s| {
-                vpn_core::ssh_host(&s.ssh_target).to_lowercase() == host_key
-            });
+            let node = awg
+                .iter()
+                .find(|s| vpn_core::ssh_host(&s.ssh_target).to_lowercase() == host_key);
             Entry {
                 key: h.id.clone(),
                 hostname: vpn_core::ssh_host(&h.ssh_target).to_owned(),
@@ -395,17 +393,13 @@ struct ServerQuery {
 fn flag(code: &str) -> String {
     let mut chars = code.chars();
     match (chars.next(), chars.next(), chars.next()) {
-        (Some(a), Some(b), None)
-            if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() =>
-        {
-            [a, b]
-                .iter()
-                .map(|c| {
-                    char::from_u32(0x1F1E6 + (c.to_ascii_uppercase() as u32 - u32::from(b'A')))
-                        .unwrap_or('?')
-                })
-                .collect()
-        }
+        (Some(a), Some(b), None) if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() => [a, b]
+            .iter()
+            .map(|c| {
+                char::from_u32(0x1F1E6 + (c.to_ascii_uppercase() as u32 - u32::from(b'A')))
+                    .unwrap_or('?')
+            })
+            .collect(),
         _ => "🌐".to_owned(),
     }
 }
@@ -465,9 +459,7 @@ fn key_options(
             esc(&label)
         ));
     }
-    if let Some(cur) = selected.filter(|c| {
-        *c != "@system" && !keys.iter().any(|k| k.name == *c)
-    }) {
+    if let Some(cur) = selected.filter(|c| *c != "@system" && !keys.iter().any(|k| k.name == *c)) {
         out.push_str(&format!(
             "<option value=\"{0}\" selected>{0} (не найден в ~/.ssh)</option>",
             esc(cur)
@@ -534,7 +526,9 @@ async fn index(cx: &Cx) -> Result<impl View + '_> {
     );
 
     // ---- workspace header ----
-    let title = current.map(|e| e.name.as_str()).unwrap_or("Выберите сервер");
+    let title = current
+        .map(|e| e.name.as_str())
+        .unwrap_or("Выберите сервер");
     let subtitle = match current {
         Some(e) => format!(
             "{} · <span class=\"country-label\" data-country=\"{}\" data-name=\"{}\"></span>",
@@ -576,9 +570,8 @@ async fn index(cx: &Cx) -> Result<impl View + '_> {
     );
 
     // ---- deploy box ----
-    let show_deploy = current.is_some_and(|e| {
-        e.host_id.is_some() && (e.panel.is_none() || !e.has_awg)
-    });
+    let show_deploy =
+        current.is_some_and(|e| e.host_id.is_some() && (e.panel.is_none() || !e.has_awg));
     let deploy = if show_deploy {
         let e = current.unwrap();
         let text = if e.panel.is_none() && !e.has_awg {
@@ -635,7 +628,13 @@ async fn index(cx: &Cx) -> Result<impl View + '_> {
     let tabs = "<nav class=\"tabs\" aria-label=\"Разделы сервера\"><button class=\"tab active\" data-tab=\"clients\" type=\"button\">Клиенты</button><button class=\"tab\" data-tab=\"inbounds\" type=\"button\">Inbound-ы</button><button class=\"tab\" data-tab=\"settings\" type=\"button\">Настройки</button></nav>";
     let workspace = format!(
         "<section class=\"workspace\"{}>{}{}{}{}{}{}</section>",
-        workspace_data, header, quick_edit, deploy, tabs, clients, format!("{}{}", inbounds, settings)
+        workspace_data,
+        header,
+        quick_edit,
+        deploy,
+        tabs,
+        clients,
+        format!("{}{}", inbounds, settings)
     );
 
     // ---- modals (host + app settings + ssh check are live; wizard/awg/import shells stay hidden for their slices) ----
@@ -1053,7 +1052,10 @@ fn key_for_new_host(requested: Option<String>) -> std::result::Result<Option<Str
 }
 
 #[route(POST "/api/save_host")]
-async fn api_save_host(cx: &Cx, Json(input): Json<SaveHost>) -> Result<Json<vpn_core::hosts::Host>> {
+async fn api_save_host(
+    cx: &Cx,
+    Json(input): Json<SaveHost>,
+) -> Result<Json<vpn_core::hosts::Host>> {
     guard_post(cx)?;
     blocking(move || {
         let create = input.id.as_deref().map(|s| s.is_empty()).unwrap_or(true);
@@ -1072,8 +1074,7 @@ async fn api_save_host(cx: &Cx, Json(input): Json<SaveHost>) -> Result<Json<vpn_
 #[route(POST "/api/delete_host")]
 async fn api_delete_host(cx: &Cx, Json(input): Json<IdBody>) -> Result<Json<OkBody>> {
     guard_post(cx)?;
-    blocking(move || vpn_core::hosts::delete_host(&input.id))
-        .await?;
+    blocking(move || vpn_core::hosts::delete_host(&input.id)).await?;
     Ok(Json(OkBody { ok: true }))
 }
 
@@ -1124,7 +1125,10 @@ struct SetDefaultKey {
 }
 
 #[route(POST "/api/set_default_ssh_key")]
-async fn api_set_default_ssh_key(cx: &Cx, Json(input): Json<SetDefaultKey>) -> Result<Json<OkBody>> {
+async fn api_set_default_ssh_key(
+    cx: &Cx,
+    Json(input): Json<SetDefaultKey>,
+) -> Result<Json<OkBody>> {
     guard_post(cx)?;
     blocking(move || vpn_core::set_default_ssh_key(input.key.as_deref())).await?;
     Ok(Json(OkBody { ok: true }))
@@ -1136,7 +1140,10 @@ struct EnsureKey {
 }
 
 #[route(POST "/api/ensure_ssh_key")]
-async fn api_ensure_ssh_key(cx: &Cx, Json(input): Json<EnsureKey>) -> Result<Json<vpn_core::SshKeyInfo>> {
+async fn api_ensure_ssh_key(
+    cx: &Cx,
+    Json(input): Json<EnsureKey>,
+) -> Result<Json<vpn_core::SshKeyInfo>> {
     guard_post(cx)?;
     blocking(move || vpn_core::ensure_ssh_key(input.key.as_deref()))
         .await
@@ -1185,7 +1192,13 @@ mod tests {
         ] {
             assert!(host_ok(good), "{good} must be accepted");
         }
-        for bad in ["", "evil.com", "evil.com:443", "example.com:3000", "127.0.0.1.evil.com"] {
+        for bad in [
+            "",
+            "evil.com",
+            "evil.com:443",
+            "example.com:3000",
+            "127.0.0.1.evil.com",
+        ] {
             assert!(!host_ok(bad), "{bad} must be rejected");
         }
     }
@@ -1196,16 +1209,10 @@ mod tests {
         let empty = HeaderMap::new();
         assert!(!csrf_ok(&empty));
         let mut forged = HeaderMap::new();
-        forged.insert(
-            "x-csrf-token",
-            HeaderValue::from_static("forged"),
-        );
+        forged.insert("x-csrf-token", HeaderValue::from_static("forged"));
         assert!(!csrf_ok(&forged));
         let mut valid = HeaderMap::new();
-        valid.insert(
-            "x-csrf-token",
-            HeaderValue::from_str(csrf_token()).unwrap(),
-        );
+        valid.insert("x-csrf-token", HeaderValue::from_str(csrf_token()).unwrap());
         assert!(csrf_ok(&valid));
         // Topcoat's default OriginPolicy (kept, never relaxed) rejects
         // cross-origin mutations before handlers run, so a foreign Origin

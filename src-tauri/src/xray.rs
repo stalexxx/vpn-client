@@ -26,7 +26,9 @@ fn prepare_tun(
     tray: &tauri::State<'_, crate::tray::TrayStatus>,
 ) -> Result<Option<String>, String> {
     // Already connected: the helper switches profiles in place, no legacy cleanup needed.
-    if crate::helper::status().unwrap_or(false) { return Ok(None); }
+    if crate::helper::status().unwrap_or(false) {
+        return Ok(None);
+    }
     if vpn_core::xray::has_running_process() && !vpn_core::xray::is_tun_process() {
         vpn_core::xray::stop(state)?;
     }
@@ -59,17 +61,34 @@ pub fn connect_profile_inner(
     let link = vpn_core::cached_client_share_link(server_id, inbound_id, email)?;
     let relay_link = if link.starts_with("hysteria2://") {
         let candidates = vpn_core::all_connectable_profiles()?;
-        let relay = candidates.iter().find(|p| p["server_id"].as_str() != Some(server_id)
-            && p["protocol"] == "vless" && p["transport"] == "xhttp" && p["has_local_config"] == true)
-            .ok_or("Для Hysteria 2 в этой сети нужен доступный VLESS/XHTTP relay с другого сервера")?;
+        let relay = candidates
+            .iter()
+            .find(|p| {
+                p["server_id"].as_str() != Some(server_id)
+                    && p["protocol"] == "vless"
+                    && p["transport"] == "xhttp"
+                    && p["has_local_config"] == true
+            })
+            .ok_or(
+                "Для Hysteria 2 в этой сети нужен доступный VLESS/XHTTP relay с другого сервера",
+            )?;
         Some(vpn_core::cached_client_share_link(
-            relay["server_id"].as_str().ok_or("Relay server id is missing")?,
-            relay["inbound_id"].as_u64().ok_or("Relay inbound id is missing")?,
+            relay["server_id"]
+                .as_str()
+                .ok_or("Relay server id is missing")?,
+            relay["inbound_id"]
+                .as_u64()
+                .ok_or("Relay inbound id is missing")?,
             relay["email"].as_str().ok_or("Relay email is missing")?,
         )?)
-    } else if vpn_core::profile::vless_config(&link, 10808)?["outbounds"][0]["streamSettings"]["security"] == "reality" {
+    } else if vpn_core::profile::vless_config(&link, 10808)?["outbounds"][0]["streamSettings"]
+        ["security"]
+        == "reality"
+    {
         vpn_core::reality_relay_link()?
-    } else { None };
+    } else {
+        None
+    };
     let result = crate::helper::start(&link, relay_link.as_deref())?;
     crate::tray::update(tray, true)?;
     Ok(result)
@@ -98,7 +117,10 @@ pub fn xray_stop(
     tray: tauri::State<'_, crate::tray::TrayStatus>,
     control: tauri::State<'_, crate::control::ControlState>,
 ) -> Result<(), String> {
-    let _guard = control.operation.lock().map_err(|_| "Управление VPN недоступно")?;
+    let _guard = control
+        .operation
+        .lock()
+        .map_err(|_| "Управление VPN недоступно")?;
     stop_vpn_inner(&state, &tray)
 }
 
