@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use url::Url;
 
 pub fn vless_config(link: &str, socks_port: u16) -> Result<Value, String> {
@@ -15,6 +16,13 @@ pub fn vless_config(link: &str, socks_port: u16) -> Result<Value, String> {
         .any(|(k, v)| k == "security" && v == "reality")
     {
         return vless_reality_config(link, socks_port);
+    }
+    if url.query_pairs().any(|(k, v)| k == "type" && v == "tcp")
+        && url
+            .query_pairs()
+            .any(|(k, v)| k == "security" && v == "tls")
+    {
+        return vless_tls_tcp_config(link, socks_port);
     }
     vless_xhttp_config(link, socks_port)
 }
@@ -208,18 +216,233 @@ const TLS_FINGERPRINTS: &[&str] = &[
     "randomized",
 ];
 
+/// xmux settings that `extra` may override (`maxReuseTimes` is written as `cMaxReuseTimes`).
+const XMUX_KEYS: &[&str] = &[
+    "maxConcurrency",
+    "maxConnections",
+    "cMaxReuseTimes",
+    "maxReuseTimes",
+    "hMaxRequestTimes",
+    "hMaxReusableSecs",
+    "hKeepAlivePeriod",
+];
+
+fn valid_client_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.chars().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// Query parameters of a share link. Names outside `allowed` and repeated names are errors.
+fn share_params(url: &Url, allowed: &[&str]) -> Result<HashMap<String, String>, String> {
+    let mut params = HashMap::new();
+    for (key, value) in url.query_pairs() {
+        if !allowed.contains(&key.as_ref()) {
+            let name: String = key.chars().take(32).collect();
+            return Err(format!("Unsupported VLESS parameter: {name}"));
+        }
+        if params.insert(key.to_string(), value.into_owned()).is_some() {
+            return Err(format!("Duplicate VLESS parameter: {key}"));
+        }
+    }
+    Ok(params)
+}
+
+/// `allowInsecure` and `insecure` are accepted only with their no-op values, so certificate checks stay on.
+fn check_insecure_flags(
+    allow_insecure: Option<&str>,
+    insecure: Option<&str>,
+) -> Result<(), String> {
+    if [allow_insecure, insecure]
+        .into_iter()
+        .flatten()
+        .any(|v| !matches!(v, "" | "0" | "false"))
+    {
+        return Err("Insecure TLS is not supported".into());
+    }
+    Ok(())
+}
+
+/// The `fm` share parameter: only TCP fragmentation, stored as `streamSettings.finalmask`.
+fn parse_finalmask(fm: &str) -> Result<Value, String> {
+    const FRAGMENT_SETTINGS: &[&str] = &["packets", "length", "delay", "maxSplit"];
+    let value: Value = serde_json::from_str(fm).map_err(|_| "Invalid finalmask JSON")?;
+    let tcp = value
+        .as_object()
+        .filter(|object| object.len() == 1)
+        .and_then(|object| object.get("tcp"))
+        .and_then(Value::as_array)
+        .ok_or("Unsupported finalmask: only tcp is allowed")?;
+    for item in tcp {
+        let item = item
+            .as_object()
+            .filter(|item| item.len() == 2 && item.get("type") == Some(&json!("fragment")))
+            .ok_or("Unsupported finalmask type: only fragment is allowed")?;
+        let settings = item
+            .get("settings")
+            .and_then(Value::as_object)
+            .ok_or("Invalid finalmask settings")?;
+        let allowed = settings
+            .iter()
+            .all(|(k, v)| FRAGMENT_SETTINGS.contains(&k.as_str()) && v.is_string());
+        if !allowed {
+            return Err("Unsupported finalmask settings".into());
+        }
+    }
+    Ok(value)
+}
+
+/// Bounds of an xmux value: a non-negative integer, or a string "N" / "N-M" with N <= M.
+fn xmux_bounds(value: &Value) -> Option<(u64, u64)> {
+    if let Some(n) = value.as_u64() {
+        return Some((n, n));
+    }
+    let digits = |text: &str| -> Option<u64> {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    };
+    let text = value.as_str()?;
+    match text.split_once('-') {
+        None => digits(text).map(|n| (n, n)),
+        Some((low, high)) => {
+            let (low, high) = (digits(low)?, digits(high)?);
+            (low <= high).then_some((low, high))
+        }
+    }
+}
+
+/// XHTTP xmux: the defaults, overridden key by key by the `extra` share parameter (only `xmux` is allowed there).
+fn xhttp_xmux(extra: Option<&str>) -> Result<Value, String> {
+    let mut xmux = json!({"maxConcurrency": "16-32", "maxConnections": 0, "cMaxReuseTimes": 0, "hMaxRequestTimes": "600-900", "hMaxReusableSecs": "1800-3000", "hKeepAlivePeriod": 0});
+    let Some(extra) = extra else {
+        return Ok(xmux);
+    };
+    let extra: Value = serde_json::from_str(extra).map_err(|_| "Invalid XHTTP extra")?;
+    let extra = extra.as_object().ok_or("Invalid XHTTP extra")?;
+    if extra.keys().any(|key| key != "xmux") {
+        return Err("Unsupported XHTTP extra setting: only xmux is allowed".into());
+    }
+    let overrides = match extra.get("xmux") {
+        None => return Ok(xmux),
+        Some(value) => value.as_object().ok_or("Invalid XHTTP xmux")?,
+    };
+    let settings = xmux.as_object_mut().ok_or("Invalid XHTTP xmux")?;
+    let mut seen = HashSet::new();
+    for (key, value) in overrides {
+        if !XMUX_KEYS.contains(&key.as_str()) {
+            return Err(format!("Unsupported XHTTP xmux setting: {key}"));
+        }
+        if xmux_bounds(value).is_none() {
+            return Err(format!("Invalid XHTTP xmux value: {key}"));
+        }
+        let name = if key == "maxReuseTimes" {
+            "cMaxReuseTimes"
+        } else {
+            key.as_str()
+        };
+        if !seen.insert(name) {
+            return Err("Duplicate XHTTP xmux setting".into());
+        }
+        settings.insert(name.to_owned(), value.clone());
+    }
+    // Xray rejects maxConcurrency together with a connection limit; a range may draw a positive limit.
+    if let Some(connections) = overrides.get("maxConnections") {
+        if xmux_bounds(connections).is_some_and(|(_, high)| high > 0) {
+            if overrides.contains_key("maxConcurrency") {
+                return Err(
+                    "XHTTP xmux maxConcurrency and maxConnections cannot be combined".into(),
+                );
+            }
+            settings.remove("maxConcurrency");
+        }
+    }
+    Ok(xmux)
+}
+
+/// VLESS over plain TCP with TLS (no REALITY, no XHTTP), the form most panels export.
+fn vless_tls_tcp_config(link: &str, socks_port: u16) -> Result<Value, String> {
+    let url = Url::parse(link).map_err(|_| "Invalid VLESS link")?;
+    if url.scheme() != "vless" || url.host_str().is_none() || url.password().is_some() {
+        return Err("Expected a VLESS link with a host and client UUID".into());
+    }
+    let id = url.username();
+    if !valid_client_uuid(id) {
+        return Err("Invalid client UUID".into());
+    }
+    let params = share_params(
+        &url,
+        &[
+            "type",
+            "security",
+            "flow",
+            "fp",
+            "sni",
+            "alpn",
+            "encryption",
+            "allowInsecure",
+            "insecure",
+            "mode",
+            "path",
+            "headerType",
+            "fm",
+        ],
+    )?;
+    let get = |name: &str| params.get(name).map(String::as_str);
+    if get("type") != Some("tcp") || get("security") != Some("tls") {
+        return Err("Only VLESS with TLS and TCP is supported".into());
+    }
+    if get("encryption").is_some_and(|v| v != "none") {
+        return Err("Unsupported VLESS encryption".into());
+    }
+    let flow = get("flow").unwrap_or("");
+    if !["", "xtls-rprx-vision"].contains(&flow) {
+        return Err("Unsupported VLESS flow".into());
+    }
+    // `mode` has no meaning over TCP and is ignored.
+    if get("path").is_some_and(|p| !["", "/"].contains(&p)) {
+        return Err("Unsupported TCP path".into());
+    }
+    if get("headerType").is_some_and(|h| !["", "none"].contains(&h)) {
+        return Err("Unsupported TCP header type".into());
+    }
+    check_insecure_flags(get("allowInsecure"), get("insecure"))?;
+    let server = url.host_str().ok_or("Missing server")?;
+    let port = url.port().ok_or("Missing server port")?;
+    let sni = get("sni").filter(|s| !s.is_empty()).unwrap_or(server);
+    let alpn: Vec<String> = match get("alpn").filter(|s| !s.is_empty()) {
+        Some(alpn) => alpn.split(',').map(str::to_owned).collect(),
+        None => vec!["h2".into(), "http/1.1".into()],
+    };
+    let fingerprint = get("fp").unwrap_or("firefox");
+    // A Go-default TLS fingerprint identifies a proxy; only browser (uTLS) profiles are accepted.
+    if !TLS_FINGERPRINTS.contains(&fingerprint) {
+        return Err("Unsupported TLS fingerprint".into());
+    }
+    if socks_port == 0 {
+        return Err("Invalid local SOCKS port".into());
+    }
+    let mut config = json!({
+        "log": {"loglevel": "warning"},
+        "inbounds": [{"listen": "127.0.0.1", "port": socks_port, "protocol": "socks", "settings": {"udp": true}}],
+        "outbounds": [{"protocol": "vless", "settings": {"vnext": [{"address": server, "port": port, "users": [{"id": id, "encryption": "none", "flow": flow}]}]}, "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": sni, "alpn": alpn, "fingerprint": fingerprint}}}]
+    });
+    if let Some(fm) = get("fm") {
+        config["outbounds"][0]["streamSettings"]["finalmask"] = parse_finalmask(fm)?;
+    }
+    Ok(config)
+}
+
 pub fn vless_xhttp_config(link: &str, socks_port: u16) -> Result<Value, String> {
     let url = Url::parse(link).map_err(|_| "Invalid VLESS link")?;
     if url.scheme() != "vless" || url.host_str().is_none() || url.password().is_some() {
         return Err("Expected a VLESS link with a host and client UUID".into());
     }
     let id = url.username();
-    if id.len() != 36
-        || !id.chars().enumerate().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        })
-    {
+    if !valid_client_uuid(id) {
         return Err("Invalid client UUID".into());
     }
     let mut network = None;
@@ -231,6 +454,10 @@ pub fn vless_xhttp_config(link: &str, socks_port: u16) -> Result<Value, String> 
     let mut encryption = None;
     let mut alpn = None;
     let mut fingerprint = None;
+    let mut allow_insecure = None;
+    let mut insecure = None;
+    let mut extra = None;
+    let mut finalmask = None;
     for (key, value) in url.query_pairs() {
         let target = match key.as_ref() {
             "type" => &mut network,
@@ -242,12 +469,17 @@ pub fn vless_xhttp_config(link: &str, socks_port: u16) -> Result<Value, String> 
             "encryption" => &mut encryption,
             "alpn" => &mut alpn,
             "fp" => &mut fingerprint,
+            "allowInsecure" => &mut allow_insecure,
+            "insecure" => &mut insecure,
+            "extra" => &mut extra,
+            "fm" => &mut finalmask,
             _ => return Err(format!("Unsupported VLESS parameter: {key}")),
         };
         if target.replace(value.into_owned()).is_some() {
             return Err(format!("Duplicate VLESS parameter: {key}"));
         }
     }
+    check_insecure_flags(allow_insecure.as_deref(), insecure.as_deref())?;
     if network.as_deref() != Some("xhttp") || security.as_deref() != Some("tls") {
         return Err("Only VLESS with TLS and XHTTP is supported".into());
     }
@@ -280,7 +512,7 @@ pub fn vless_xhttp_config(link: &str, socks_port: u16) -> Result<Value, String> 
     // give the connection a recognisable pattern. Padding equals the server default, so any server accepts it;
     // xmux is client-only and spreads connection lifetime/reuse and caps parallel streams per connection.
     xhttp["xPaddingBytes"] = json!("100-1000");
-    xhttp["xmux"] = json!({"maxConcurrency": "16-32", "maxConnections": 0, "cMaxReuseTimes": 0, "hMaxRequestTimes": "600-900", "hMaxReusableSecs": "1800-3000", "hKeepAlivePeriod": 0});
+    xhttp["xmux"] = xhttp_xmux(extra.as_deref())?;
     if let Some(fp) = fingerprint.as_deref() {
         // A Go-default TLS fingerprint identifies a proxy; only browser (uTLS) profiles are accepted.
         if !TLS_FINGERPRINTS.contains(&fp) {
@@ -290,11 +522,15 @@ pub fn vless_xhttp_config(link: &str, socks_port: u16) -> Result<Value, String> 
     if socks_port == 0 {
         return Err("Invalid local SOCKS port".into());
     }
-    Ok(json!({
+    let mut config = json!({
         "log": {"loglevel": "warning"},
         "inbounds": [{"listen": "127.0.0.1", "port": socks_port, "protocol": "socks", "settings": {"udp": true}}],
         "outbounds": [{"protocol": "vless", "settings": {"vnext": [{"address": server, "port": port, "users": [{"id": id, "encryption": "none"}]}]}, "streamSettings": {"network": "xhttp", "security": "tls", "tlsSettings": {"serverName": sni, "alpn": alpn.as_deref().map(|v| v.split(',').map(str::to_owned).collect::<Vec<_>>()).unwrap_or_else(|| vec!["h2".into()]), "fingerprint": fingerprint.unwrap_or_else(|| "firefox".into())}, "xhttpSettings": xhttp}}]
-    }))
+    });
+    if let Some(fm) = finalmask.as_deref() {
+        config["outbounds"][0]["streamSettings"]["finalmask"] = parse_finalmask(fm)?;
+    }
+    Ok(config)
 }
 
 // Public routes keep local networks and Tailscale reachable outside the tunnel.
@@ -825,6 +1061,266 @@ mod tests {
         assert!(vless_xhttp_config(&format!("{base}&security=none"), 10808).is_err());
         assert!(vless_xhttp_config(&format!("{base}&allowInsecure=1"), 10808).is_err());
         assert!(vless_xhttp_config(base, 0).is_err());
+    }
+    const TCP_LINK: &str =
+        "vless://11111111-2222-3333-4444-555555555555@a.example.com:443?type=tcp&security=tls";
+    const XHTTP_LINK: &str = "vless://11111111-2222-3333-4444-555555555555@a.example.com:8443?type=xhttp&security=tls&fp=safari&sni=a.example.com&alpn=h2&encryption=none&mode=stream-one&path=%2Fx";
+    const FRAGMENT_FM: &str = r#"{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","length":"130","delay":"0","maxSplit":"2"}}]}"#;
+    fn percent(text: &str) -> String {
+        percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
+    }
+    #[test]
+    fn builds_tls_tcp_client_from_share_link() {
+        let link = "vless://11111111-2222-3333-4444-555555555555@a.example.com:443?type=tcp&security=tls&flow=xtls-rprx-vision&fp=edge&sni=a.example.com&alpn=h2&encryption=none&allowInsecure=0&insecure=0&mode=stream-one&path=%2F#One";
+        assert_eq!(
+            vless_config(link, 10808).unwrap(),
+            json!({
+                "log": {"loglevel": "warning"},
+                "inbounds": [{"listen": "127.0.0.1", "port": 10808, "protocol": "socks", "settings": {"udp": true}}],
+                "outbounds": [{
+                    "protocol": "vless",
+                    "settings": {"vnext": [{"address": "a.example.com", "port": 443, "users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "none", "flow": "xtls-rprx-vision"}]}]},
+                    "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "a.example.com", "alpn": ["h2"], "fingerprint": "edge"}}
+                }]
+            })
+        );
+    }
+    #[test]
+    fn tls_tcp_defaults_and_accepts_noop_parameters() {
+        let config = vless_config(TCP_LINK, 10808).unwrap();
+        assert_eq!(
+            config["outbounds"][0]["settings"]["vnext"][0]["users"][0]["flow"],
+            ""
+        );
+        assert_eq!(
+            config["outbounds"][0]["streamSettings"]["tlsSettings"],
+            json!({"serverName": "a.example.com", "alpn": ["h2", "http/1.1"], "fingerprint": "firefox"})
+        );
+        assert!(config["outbounds"][0]["streamSettings"]
+            .get("finalmask")
+            .is_none());
+        for extra in [
+            "&headerType=",
+            "&headerType=none",
+            "&path=",
+            "&path=%2F",
+            "&mode=packet-up",
+            "&allowInsecure=",
+            "&allowInsecure=false",
+            "&insecure=0",
+        ] {
+            assert!(
+                vless_config(&format!("{TCP_LINK}{extra}"), 10808).is_ok(),
+                "{extra}"
+            );
+        }
+    }
+    #[test]
+    fn tls_tcp_rejects_unsupported_and_duplicate_parameters() {
+        for extra in [
+            "&headerType=http",
+            "&path=%2Fx",
+            "&path=vpn",
+            "&flow=xtls-rprx-direct",
+            "&fp=golang",
+            "&encryption=aes-128-gcm",
+            "&host=a.example.com",
+            "&extra=%7B%7D",
+            "&sni=a.example.com&sni=a.example.com",
+            "&mode=stream-one&mode=stream-one",
+            "&allowInsecure=0&allowInsecure=0",
+            "&allowInsecure=1",
+            "&insecure=true",
+            "&fm=%7B%7D",
+        ] {
+            assert!(
+                vless_config(&format!("{TCP_LINK}{extra}"), 10808).is_err(),
+                "{extra} accepted"
+            );
+        }
+        assert!(vless_config(&TCP_LINK.replace("security=tls", "security=none"), 10808).is_err());
+        assert!(vless_config(&TCP_LINK.replace("1111-2222", "1111-222"), 10808).is_err());
+        assert!(vless_config(TCP_LINK, 0).is_err());
+    }
+    #[test]
+    fn tls_builders_accept_only_non_insecure_flag_values() {
+        for flag in [
+            "allowInsecure=1",
+            "allowInsecure=true",
+            "insecure=1",
+            "insecure=yes",
+        ] {
+            assert!(
+                vless_config(&format!("{TCP_LINK}&{flag}"), 10808).is_err(),
+                "{flag}"
+            );
+            assert!(
+                vless_config(&format!("{XHTTP_LINK}&{flag}"), 10808).is_err(),
+                "{flag}"
+            );
+        }
+        for flag in [
+            "allowInsecure=0&insecure=false",
+            "allowInsecure=false",
+            "insecure=",
+        ] {
+            assert!(
+                vless_config(&format!("{TCP_LINK}&{flag}"), 10808).is_ok(),
+                "{flag}"
+            );
+            assert!(
+                vless_config(&format!("{XHTTP_LINK}&{flag}"), 10808).is_ok(),
+                "{flag}"
+            );
+        }
+    }
+    #[test]
+    fn xhttp_extra_xmux_overrides_defaults_and_drops_max_concurrency() {
+        let link = format!(
+            "{XHTTP_LINK}&allowInsecure=0&insecure=0&extra={}",
+            percent(r#"{"xmux":{"maxConnections":3,"hMaxReusableSecs":"1140-1260"}}"#)
+        );
+        assert_eq!(
+            vless_config(&link, 10808).unwrap()["outbounds"][0],
+            json!({
+                "protocol": "vless",
+                "settings": {"vnext": [{"address": "a.example.com", "port": 8443, "users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "none"}]}]},
+                "streamSettings": {
+                    "network": "xhttp",
+                    "security": "tls",
+                    "tlsSettings": {"serverName": "a.example.com", "alpn": ["h2"], "fingerprint": "safari"},
+                    "xhttpSettings": {
+                        "path": "/x",
+                        "mode": "stream-one",
+                        "xPaddingBytes": "100-1000",
+                        "xmux": {"maxConnections": 3, "cMaxReuseTimes": 0, "hMaxRequestTimes": "600-900", "hMaxReusableSecs": "1140-1260", "hKeepAlivePeriod": 0}
+                    }
+                }
+            })
+        );
+        let link = format!(
+            "{XHTTP_LINK}&allowInsecure=0&insecure=0&extra={}",
+            percent(r#"{"xmux":{"maxConnections":1,"maxReuseTimes":0}}"#)
+        );
+        let config = vless_config(&link, 10808).unwrap();
+        assert_eq!(
+            config["outbounds"][0]["streamSettings"]["xhttpSettings"]["xmux"],
+            json!({"maxConnections": 1, "cMaxReuseTimes": 0, "hMaxRequestTimes": "600-900", "hMaxReusableSecs": "1800-3000", "hKeepAlivePeriod": 0})
+        );
+    }
+    #[test]
+    fn xhttp_extra_accepts_empty_and_in_range_xmux_values() {
+        for extra in [
+            "{}",
+            r#"{"xmux":{}}"#,
+            r#"{"xmux":{"maxConcurrency":"4","maxConnections":0}}"#,
+            r#"{"xmux":{"maxConnections":"0-3"}}"#,
+            r#"{"xmux":{"maxConnections":3,"cMaxReuseTimes":"5-9","hKeepAlivePeriod":"0"}}"#,
+        ] {
+            assert!(
+                vless_config(&format!("{XHTTP_LINK}&extra={}", percent(extra)), 10808).is_ok(),
+                "{extra}"
+            );
+        }
+        let config = vless_config(
+            &format!(
+                "{XHTTP_LINK}&extra={}",
+                percent(r#"{"xmux":{"maxConcurrency":"4","maxConnections":0}}"#)
+            ),
+            10808,
+        )
+        .unwrap();
+        assert_eq!(
+            config["outbounds"][0]["streamSettings"]["xhttpSettings"]["xmux"]["maxConcurrency"],
+            "4"
+        );
+        let config = vless_config(
+            &format!(
+                "{XHTTP_LINK}&extra={}",
+                percent(r#"{"xmux":{"maxConnections":"0-3"}}"#)
+            ),
+            10808,
+        )
+        .unwrap();
+        assert!(
+            config["outbounds"][0]["streamSettings"]["xhttpSettings"]["xmux"]
+                .get("maxConcurrency")
+                .is_none()
+        );
+    }
+    #[test]
+    fn xhttp_extra_rejects_anything_outside_the_xmux_limits() {
+        for extra in [
+            r#"{"downloadSettings":{"address":"a.example.com"}}"#,
+            r#"{"xmux":{"maxConnections":3},"downloadSettings":{}}"#,
+            r#"{"xmux":{"unknown":1}}"#,
+            r#"{"xmux":{"maxConnections":-1}}"#,
+            r#"{"xmux":{"maxConnections":1.5}}"#,
+            r#"{"xmux":{"maxConnections":true}}"#,
+            r#"{"xmux":{"maxConnections":"+3"}}"#,
+            r#"{"xmux":{"maxConnections":"3-"}}"#,
+            r#"{"xmux":{"hKeepAlivePeriod":"1-2-3"}}"#,
+            r#"{"xmux":{"hMaxReusableSecs":"2000-1000"}}"#,
+            r#"{"xmux":{"maxReuseTimes":1,"cMaxReuseTimes":2}}"#,
+            r#"{"xmux":{"maxConcurrency":"4","maxConnections":2}}"#,
+            r#"{"xmux":"16-32"}"#,
+            "[]",
+            "",
+            "not json",
+        ] {
+            assert!(
+                vless_config(&format!("{XHTTP_LINK}&extra={}", percent(extra)), 10808).is_err(),
+                "{extra} accepted"
+            );
+        }
+    }
+    #[test]
+    fn finalmask_is_tcp_fragment_only_and_lands_in_stream_settings() {
+        let expected = json!({"tcp": [{"type": "fragment", "settings": {"packets": "tlshello", "length": "130", "delay": "0", "maxSplit": "2"}}]});
+        let link = format!("{TCP_LINK}&fm={}", percent(FRAGMENT_FM));
+        assert_eq!(
+            vless_config(&link, 10808).unwrap()["outbounds"][0]["streamSettings"]["finalmask"],
+            expected
+        );
+        let link = format!("{XHTTP_LINK}&fm={}", percent(FRAGMENT_FM));
+        assert_eq!(
+            vless_config(&link, 10808).unwrap()["outbounds"][0]["streamSettings"]["finalmask"],
+            expected
+        );
+        assert!(vless_config(
+            &format!("{TCP_LINK}&fm={}", percent(r#"{"tcp":[]}"#)),
+            10808
+        )
+        .is_ok());
+        for fm in [
+            r#"{"tcp":[{"type":"noise","settings":{"packets":"1-3"}}]}"#,
+            r#"{"udp":[{"type":"fragment","settings":{}}]}"#,
+            r#"{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","sniff":"1"}}]}"#,
+            r#"{"tcp":[{"type":"fragment","settings":{"packets":1}}]}"#,
+            r#"{"tcp":[{"type":"fragment","settings":{"packets":"tlshello"},"extra":1}]}"#,
+            r#"{"tcp":[{"type":"fragment"}]}"#,
+            r#"{"tcp":{"type":"fragment"}}"#,
+            r#"{"tcp":[],"udp":[]}"#,
+            "not json",
+        ] {
+            assert!(
+                vless_config(&format!("{TCP_LINK}&fm={}", percent(fm)), 10808).is_err(),
+                "{fm} accepted"
+            );
+            assert!(
+                vless_config(&format!("{XHTTP_LINK}&fm={}", percent(fm)), 10808).is_err(),
+                "{fm} accepted"
+            );
+        }
+    }
+    #[test]
+    fn tls_tcp_link_builds_the_tun_vpn_outbound() {
+        let config = vless_xhttp_tun_config(TCP_LINK, "utun10").unwrap();
+        assert_eq!(config["outbounds"][0]["tag"], "vpn-out");
+        assert_eq!(config["outbounds"][0]["streamSettings"]["network"], "tcp");
+        assert!(config["outbounds"][0]["streamSettings"]
+            .get("xhttpSettings")
+            .is_none());
     }
     #[test]
     fn builds_reality_tun_and_rejects_invalid_keys() {

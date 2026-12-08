@@ -68,6 +68,7 @@ struct Response {
     hysteria_chain_support: bool,
     awg_support: bool,
     api_socket: bool,
+    vless_tls_support: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct ProcessRecord {
@@ -119,6 +120,7 @@ fn response(ok: bool, connected: bool, message: impl Into<String>) -> Response {
         hysteria_chain_support: true,
         awg_support: true,
         api_socket: true,
+        vless_tls_support: true,
     }
 }
 /// Unix socket of Xray's API. The helper directory is root-only (0700) and Xray creates the socket with mode 0600,

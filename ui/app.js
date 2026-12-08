@@ -316,7 +316,7 @@ document.addEventListener('keydown',e=>{ if(e.key==='Escape' && !importModal.hid
 $('import-paste').addEventListener('click',async()=>{ try{ const text=await navigator.clipboard.readText(); if(!text.trim()){ importMessage('Буфер обмена пуст.'); return; } $('import-text').value=text; importMessage(''); }catch{ importMessage('Нет доступа к буферу. Вставьте ссылку в поле вручную (⌘V).'); $('import-text').focus(); } });
 $('import-submit').addEventListener('click',async()=>{
   const text=$('import-text').value, name=$('import-name').value.trim();
-  if(!text.trim()){ importMessage('Вставьте ссылку vless://, hysteria2://, vpn:// или конфиг AmneziaWG'); return; }
+  if(!text.trim()){ importMessage('Вставьте ссылку vless://, hysteria2://, vpn://, ссылку подписки https://… или конфиг AmneziaWG'); return; }
   $('import-submit').disabled=true; importMessage('Проверяем…',true);
   try{ const added=await invoke('import_profiles',{text,name:name||null}); await loadProfiles(); const first=profiles.find(p=>p.imported && p.imported_id===added[0].id); if(first && mode==='off'){ selectedProfileKey=key(first); localStorage.setItem('vpn.selectedProfile',selectedProfileKey); await syncMcpSelection(); renderProfiles(); connectionState(mode); } closeImport(); $('connection-message').textContent=added.length>1 ? `Импортировано конфигураций: ${added.length}.` : `Импортирована конфигурация «${added[0].name}».`; if(added.some(p=>p.insecure)) $('connection-message').textContent+=' Внимание: проверка сертификата TLS отключена.'; }
   catch(e){ importMessage(String(e)); }

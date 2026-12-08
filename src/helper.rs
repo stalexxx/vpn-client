@@ -67,6 +67,8 @@ fn helper_is_compatible(status: &Value) -> bool {
             == Some(true)
         && status.get("awg_support").and_then(Value::as_bool) == Some(true)
         && status.get("api_socket").and_then(Value::as_bool) == Some(true)
+        // TCP+TLS links and XHTTP extra/fm: an older helper rejects them, so it must be reinstalled.
+        && status.get("vless_tls_support").and_then(Value::as_bool) == Some(true)
 }
 #[cfg(target_os = "macos")]
 fn osascript_admin(command: &str) -> Result<(), String> {
@@ -395,8 +397,11 @@ mod tests {
         assert!(!helper_is_compatible(
             &json!({"version":APP_VERSION,"connectivity_check":true,"reality_support":true,"hysteria2_support":true,"hysteria_chain_support":true,"awg_support":true,"api_socket":false})
         ));
-        assert!(helper_is_compatible(
+        assert!(!helper_is_compatible(
             &json!({"version":APP_VERSION,"connectivity_check":true,"reality_support":true,"hysteria2_support":true,"hysteria_chain_support":true,"awg_support":true,"api_socket":true})
+        ));
+        assert!(helper_is_compatible(
+            &json!({"version":APP_VERSION,"connectivity_check":true,"reality_support":true,"hysteria2_support":true,"hysteria_chain_support":true,"awg_support":true,"api_socket":true,"vless_tls_support":true})
         ));
     }
     #[cfg(target_os = "macos")]

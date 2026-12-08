@@ -2799,7 +2799,15 @@ fn write_imported(path: &std::path::Path, items: &[ImportedProfile]) -> Result<(
     Ok(())
 }
 fn imported_summary(item: &ImportedProfile) -> serde_json::Value {
-    let url = url::Url::parse(&item.share_link).ok();
+    let mut summary = link_details(&item.share_link);
+    summary["id"] = item.id.clone().into();
+    summary["name"] = item.name.clone().into();
+    summary["awg_source"] = serde_json::json!(item.awg_source);
+    summary
+}
+/// Host, port, transport, security and TLS verification shown for a share link. Never contains the link itself.
+fn link_details(share_link: &str) -> serde_json::Value {
+    let url = url::Url::parse(share_link).ok();
     let hysteria = url.as_ref().is_some_and(|u| u.scheme() == "hysteria2");
     let awg = url.as_ref().is_some_and(|u| u.scheme() == "awg");
     let query = |name: &str| {
@@ -2810,7 +2818,6 @@ fn imported_summary(item: &ImportedProfile) -> serde_json::Value {
         })
     };
     serde_json::json!({
-        "id": item.id, "name": item.name, "awg_source": item.awg_source,
         "host": url.as_ref().and_then(|u| u.host_str()).unwrap_or(""),
         "port": url.as_ref().and_then(|u| u.port()).unwrap_or(443),
         "transport": if awg { "awg".into() } else if hysteria { "hysteria2".into() } else { query("type").unwrap_or_else(|| "tcp".into()) },
@@ -2824,6 +2831,31 @@ fn valid_import_name(name: &str) -> Result<String, String> {
         return Err("Название должно быть от 1 до 128 символов".into());
     }
     Ok(name.to_owned())
+}
+/// `hy2://` is the same scheme as `hysteria2://`; stored links always use the latter.
+fn normalise_share_link(link: String) -> String {
+    match link.strip_prefix("hy2://") {
+        Some(rest) => format!("hysteria2://{rest}"),
+        None => link,
+    }
+}
+/// The decoded `#fragment` of a share link: the name shown for it when none is given.
+fn fragment_name(parsed: &url::Url) -> String {
+    url::form_urlencoded::parse(
+        parsed
+            .fragment()
+            .unwrap_or("")
+            .replace('+', "%2B")
+            .as_bytes(),
+    )
+    .map(|(k, v)| {
+        if v.is_empty() {
+            k.into_owned()
+        } else {
+            format!("{k}={v}")
+        }
+    })
+    .collect()
 }
 fn extract_share_links(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
@@ -2868,10 +2900,7 @@ fn import_profiles_at(
                 continue;
             }
         };
-        let link = match link.strip_prefix("hy2://") {
-            Some(rest) => format!("hysteria2://{rest}"),
-            None => link,
-        };
+        let link = normalise_share_link(link);
         let is_awg = link.starts_with(crate::awglink::SCHEME);
         if !is_awg {
             if let Err(e) = crate::profile::vless_config(&link, 10808) {
@@ -2884,21 +2913,7 @@ fn import_profiles_at(
             continue;
         }
         let parsed = url::Url::parse(&link).map_err(|_| "Некорректная ссылка")?;
-        let fragment: String = url::form_urlencoded::parse(
-            parsed
-                .fragment()
-                .unwrap_or("")
-                .replace('+', "%2B")
-                .as_bytes(),
-        )
-        .map(|(k, v)| {
-            if v.is_empty() {
-                k.into_owned()
-            } else {
-                format!("{k}={v}")
-            }
-        })
-        .collect();
+        let fragment = fragment_name(&parsed);
         let fallback = suggested
             .as_deref()
             .map(valid_import_name)
@@ -2931,7 +2946,32 @@ fn import_profiles_at(
     Ok(added)
 }
 pub fn import_profiles(text: &str, name: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
-    import_profiles_at(&imported_path()?, text, name)
+    import_profiles_with(
+        &imported_path()?,
+        text,
+        name,
+        crate::subscription::fetch_subscription,
+    )
+}
+fn import_profiles_with(
+    path: &std::path::Path,
+    text: &str,
+    name: Option<&str>,
+    fetch: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let trimmed = text.trim();
+    if trimmed.starts_with("http://") && !trimmed.contains(char::is_whitespace) {
+        return Err("Поддерживаются только подписки по https://".into());
+    }
+    if let Some(url) = crate::subscription::subscription_url(text) {
+        if name.is_some() {
+            return Err("Название нельзя задать для подписки".into());
+        }
+        // Fetched before import_profiles_at takes IMPORT_LOCK, so the network call never holds the lock.
+        let body = fetch(url)?;
+        return import_profiles_at(path, &body, None);
+    }
+    import_profiles_at(path, text, name)
 }
 pub fn list_imported_profiles() -> Result<Vec<serde_json::Value>, String> {
     let _guard = IMPORT_LOCK
@@ -3044,7 +3084,10 @@ pub fn imported_relay_link(exclude_id: &str) -> Result<Option<String>, String> {
                 p["email"].as_str(),
             ) {
                 if let Ok(link) = cached_client_share_link(server, inbound, email) {
-                    return Ok(Some(link));
+                    // cached_client_share_link also accepts TCP+TLS links; only XHTTP+TLS can be a relay.
+                    if crate::profile::vless_xhttp_config(&link, 10808).is_ok() {
+                        return Ok(Some(link));
+                    }
                 }
             }
         }
@@ -3866,6 +3909,59 @@ mod tests {
         assert_eq!(STANDARD.decode(&public).unwrap().len(), 32);
         assert_ne!(private, public);
     }
+
+    const FAKE_TCP_TLS_LINK: &str = "vless://11111111-2222-3333-4444-555555555555@a.example.com:443?type=tcp&security=tls&flow=xtls-rprx-vision&fp=edge&sni=a.example.com&alpn=h2&encryption=none&allowInsecure=0&insecure=0&mode=stream-one&path=%2F#One";
+    const FAKE_XHTTP_LINK: &str = "vless://11111111-2222-3333-4444-555555555555@a.example.com:8443?type=xhttp&security=tls&fp=safari&sni=a.example.com&alpn=h2&encryption=none&allowInsecure=0&insecure=0&mode=stream-one&path=%2Fx#Two";
+
+    #[test]
+    fn relay_pickers_only_accept_xhttp_tls_links() {
+        // TCP+TLS links parse for the main connection, but they must never be picked as a relay.
+        assert!(crate::profile::vless_config(FAKE_TCP_TLS_LINK, 10808).is_ok());
+        assert!(crate::profile::vless_xhttp_config(FAKE_TCP_TLS_LINK, 10808).is_err());
+        assert!(crate::profile::vless_xhttp_config(FAKE_XHTTP_LINK, 10808).is_ok());
+    }
+
+    #[test]
+    fn subscription_import_fetches_decodes_and_imports_links() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("imported-profiles.json");
+        let body = STANDARD.encode(format!("{FAKE_XHTTP_LINK}\n{FAKE_TCP_TLS_LINK}\n"));
+        let added = import_profiles_with(&path, "https://sub.example.com/fake", None, |url| {
+            assert_eq!(url, "https://sub.example.com/fake");
+            // The fake download gets the same decoding step as fetch_subscription.
+            crate::subscription::decode_subscription(&body)
+        })
+        .unwrap();
+        assert_eq!(added.len(), 2);
+        let saved = read_imported(&path).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|i| i.share_link == FAKE_TCP_TLS_LINK));
+    }
+
+    #[test]
+    fn subscription_import_rejects_a_name_before_fetching() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("imported-profiles.json");
+        let err = import_profiles_with(&path, "https://sub.example.com/fake", Some("Mine"), |_| {
+            panic!("the subscription must not be fetched")
+        })
+        .unwrap_err();
+        assert!(err.contains("подписки"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn plain_http_subscription_url_is_refused_before_fetching() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("imported-profiles.json");
+        let err = import_profiles_with(&path, "  http://sub.example.com/fake  ", None, |_| {
+            panic!("an http URL must not be fetched")
+        })
+        .unwrap_err();
+        assert!(err.contains("https://"));
+        assert!(!path.exists());
+    }
 }
 
 pub mod profile;
@@ -3886,3 +3982,5 @@ pub mod amnezia;
 pub mod hosts;
 
 pub mod groups;
+
+pub mod subscription;

@@ -1,10 +1,12 @@
 mod control;
+mod routing;
 mod stats;
+mod subscriptions;
 mod tray;
 use gpui::{
     actions, div, hsla, img, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
-    App, Application, Bounds, BoxShadow, Context, KeyBinding, ObjectFit, Window, WindowBounds,
-    WindowOptions,
+    App, Application, Bounds, BoxShadow, Context, Entity, KeyBinding, ObjectFit, Window,
+    WindowBounds, WindowOptions,
 };
 use std::{
     collections::BTreeSet,
@@ -111,6 +113,10 @@ struct Client {
     parked: BTreeSet<String>,
     armed_delete: Option<String>,
     vpn_failed: Arc<AtomicBool>,
+    routing: Entity<routing::Routing>,
+    subscriptions: Entity<subscriptions::Subscriptions>,
+    /// Идёт чтение буфера для «Импорт из буфера»: повторные нажатия игнорируются.
+    importing: bool,
 }
 impl Client {
     fn new(control: Arc<control::State>, cx: &mut Context<Self>) -> Self {
@@ -144,6 +150,17 @@ impl Client {
         }
         let generation = Arc::new(AtomicU64::new(0));
         let stats = stats::start(status.clone(), generation.clone());
+        let routing = cx.new(|cx| routing::Routing::new(status.clone(), cx));
+        // Окно настроек закрывается внутри себя: перерисовываем список окон, чтобы убрать его.
+        cx.observe(&routing, |_, _, cx| cx.notify()).detach();
+        let subscriptions = cx.new(|_| subscriptions::Subscriptions::new());
+        cx.observe(&subscriptions, |_, _, cx| cx.notify()).detach();
+        // Добавление из окна подписок меняет основной список: перечитываем его.
+        cx.subscribe(
+            &subscriptions,
+            |this, _, _: &subscriptions::ProfilesChanged, cx| this.reload_profiles(cx),
+        )
+        .detach();
         Self {
             profiles,
             selected,
@@ -157,29 +174,55 @@ impl Client {
             generation,
             armed_delete: None,
             vpn_failed: Arc::new(AtomicBool::new(false)),
+            routing,
+            subscriptions,
+            importing: false,
         }
     }
-    fn import_from_clipboard(&mut self) {
-        let message = self.message.clone();
-        *message.lock().unwrap() = "Импортируем из буфера…".into();
-        std::thread::spawn(move || {
-            let result = (|| -> Result<String, String> {
-                let output = std::process::Command::new("/usr/bin/pbpaste")
-                    .output()
-                    .map_err(|e| format!("Не удалось прочитать буфер: {e}"))?;
-                if !output.status.success() {
-                    return Err("Не удалось прочитать буфер обмена".into());
+    /// Перечитывает основной список в фоне, не в UI-потоке.
+    fn reload_profiles(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async move { profiles() });
+        cx.spawn(async move |this, cx| {
+            let loaded = task.await;
+            this.update(cx, |this, cx| {
+                if let Ok(profiles) = loaded {
+                    this.profiles = profiles;
                 }
-                let text = String::from_utf8(output.stdout)
-                    .map_err(|_| "В буфере нет текстовой конфигурации".to_string())?;
-                if text.trim().is_empty() {
-                    return Err("Буфер пуст: скопируйте ссылку или конфиг".into());
-                }
-                let added = vpn_core::import_profiles(&text, None)?;
-                Ok(format!("Импортировано конфигураций: {}", added.len()))
-            })();
-            *message.lock().unwrap() = result.unwrap_or_else(|error| format!("Ошибка: {error}"));
-        });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+    fn import_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.importing {
+            return;
+        }
+        self.importing = true;
+        *self.message.lock().unwrap() = "Импортируем из буфера…".into();
+        let task = cx.background_spawn(async move { read_clipboard_import() });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            this.update(cx, |this, cx| this.finish_import(outcome, cx))
+                .ok();
+        })
+        .detach();
+    }
+    fn finish_import(&mut self, outcome: ClipboardImport, cx: &mut Context<Self>) {
+        self.importing = false;
+        match outcome {
+            // Одна https-ссылка — подписка: в основной список она не попадает, только в окно подписок.
+            ClipboardImport::Subscription(url) => {
+                *self.message.lock().unwrap() = String::new();
+                self.subscriptions
+                    .update(cx, |subscriptions, cx| subscriptions.add_url(url, cx));
+            }
+            ClipboardImport::Imported(result) => {
+                *self.message.lock().unwrap() =
+                    result.unwrap_or_else(|error| format!("Ошибка: {error}"));
+            }
+        }
+        cx.notify();
     }
     fn run(&mut self, profile: Option<Profile>) {
         let mut busy = self.busy.lock().unwrap();
@@ -225,6 +268,40 @@ impl Client {
         });
     }
 }
+/// Результат «Импорт из буфера»: одна https-ссылка открывает подписку, остальной текст импортируется как раньше.
+enum ClipboardImport {
+    Subscription(String),
+    Imported(Result<String, String>),
+}
+
+/// Читает буфер и решает, подписка это или обычный импорт. Выполняется вне UI-потока.
+fn read_clipboard_import() -> ClipboardImport {
+    let text = (|| -> Result<String, String> {
+        let output = std::process::Command::new("/usr/bin/pbpaste")
+            .output()
+            .map_err(|e| format!("Не удалось прочитать буфер: {e}"))?;
+        if !output.status.success() {
+            return Err("Не удалось прочитать буфер обмена".into());
+        }
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| "В буфере нет текстовой конфигурации".to_string())?;
+        if text.trim().is_empty() {
+            return Err("Буфер пуст: скопируйте ссылку или конфиг".into());
+        }
+        Ok(text)
+    })();
+    match text {
+        Err(error) => ClipboardImport::Imported(Err(error)),
+        Ok(text) => match vpn_core::subscription::subscription_url(&text) {
+            Some(url) => ClipboardImport::Subscription(url.to_owned()),
+            None => ClipboardImport::Imported(
+                vpn_core::import_profiles(&text, None)
+                    .map(|added| format!("Импортировано конфигураций: {}", added.len())),
+            ),
+        },
+    }
+}
+
 // Отложенные конфигурации — настройка только этого окна, поэтому хранится отдельным файлом рядом с данными приложения.
 fn parked_path() -> Result<std::path::PathBuf, String> {
     Ok(vpn_core::mcp_control_socket_path()?
@@ -518,6 +595,8 @@ impl Render for Client {
             .cloned();
         let results = self.probes.store.snapshot();
         let stats = self.stats.lock().unwrap().clone();
+        let settings_open = self.routing.read(cx).is_open();
+        let subscriptions_open = self.subscriptions.read(cx).is_open();
 
         // Состояние показывается один раз: цветом кнопки и крупной подписью рядом с ней.
         let (_tone, _fill, state) = match (busy, status) {
@@ -1147,8 +1226,21 @@ impl Render for Client {
                             .gap_3()
                             .child(ghost("import", "Импорт из буфера").on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    this.import_from_clipboard();
+                                    this.import_from_clipboard(cx);
                                     cx.notify();
+                                },
+                            )))
+                            .child(ghost("subscriptions", "Подписки").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.subscriptions
+                                        .update(cx, |subscriptions, cx| subscriptions.open(cx));
+                                    cx.notify();
+                                },
+                            )))
+                            .child(ghost("settings", "Настройки").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.routing
+                                        .update(cx, |routing, cx| routing.open(window, cx));
                                 },
                             )))
                             .child(ghost("admin", "Администрирование").on_click(|_, _, _| {
@@ -1161,6 +1253,10 @@ impl Render for Client {
                             })),
                     ),
             )
+            .when(settings_open, |root| root.child(self.routing.clone()))
+            .when(subscriptions_open, |root| {
+                root.child(self.subscriptions.clone())
+            })
     }
 }
 

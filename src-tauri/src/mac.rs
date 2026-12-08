@@ -325,8 +325,14 @@ fn connect_profile(
 }
 
 #[tauri::command]
-fn import_profiles(text: String, name: Option<String>) -> Result<Vec<serde_json::Value>, String> {
-    vpn_core::import_profiles(&text, name.as_deref())
+async fn import_profiles(
+    text: String,
+    name: Option<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    // A subscription link is fetched over the network; keep that off the UI thread.
+    tauri::async_runtime::spawn_blocking(move || vpn_core::import_profiles(&text, name.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn list_imported_profiles() -> Result<Vec<serde_json::Value>, String> {
