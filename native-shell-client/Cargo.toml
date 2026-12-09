@@ -1,0 +1,15 @@
+[package]
+name = "nsh-app-vpnclient"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.5.1"
+nsh-base = "0.5.1"
+vpn-core = { path = ".." }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+libc = "0.2"

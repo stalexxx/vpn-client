@@ -1,0 +1,273 @@
+use nsh_core::prelude::*;
+#[cfg(unix)]
+mod control;
+#[cfg(unix)]
+use std::sync::{Arc, OnceLock};
+
+#[cfg(unix)]
+fn control_state() -> &'static Arc<control::State> {
+    static STATE: OnceLock<Arc<control::State>> = OnceLock::new();
+    STATE.get_or_init(|| Arc::new(control::State::default()))
+}
+
+async fn background(work: impl FnOnce() -> String + Send + 'static) -> String {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    if let Err(error) = std::thread::Builder::new()
+        .name("vpn-client-work".into())
+        .spawn(move || {
+            let _ = sender.send(work());
+        })
+    {
+        return format!("Ошибка запуска операции: {error}");
+    }
+    receiver
+        .await
+        .unwrap_or_else(|_| "Ошибка выполнения операции".into())
+}
+
+#[native_module("vpnclient/native")]
+fn native(registry: &mut Registry) {
+    registry.module::<Vpn>();
+}
+
+fn probes() -> &'static vpn_core::probe::ProbeHandle {
+    static PROBES: std::sync::OnceLock<vpn_core::probe::ProbeHandle> = std::sync::OnceLock::new();
+    PROBES.get_or_init(vpn_core::probe::start)
+}
+
+/// Access to the existing VPN core.
+#[module]
+pub struct Vpn;
+
+#[module]
+impl Vpn {
+    /// Start background reachability checks for configured profiles.
+    pub fn start_probes() {
+        let _ = probes();
+    }
+    /// Request another round of reachability checks.
+    pub fn probe_now() {
+        probes().probe_now();
+    }
+    /// Read the latest TCP reachability results.
+    pub fn probe_results() -> String {
+        serde_json::to_string(&probes().store.snapshot()).unwrap_or_else(|_| "{}".into())
+    }
+    /// Find the public address through the current route.
+    pub async fn exit_ip() -> String {
+        background(|| vpn_core::probe::exit_ip().unwrap_or_else(|_| "Не удалось получить".into()))
+            .await
+    }
+    /// Start the local control socket once, reporting conflicts with other clients.
+    pub async fn start_control() -> String {
+        background(|| {
+            #[cfg(unix)]
+            {
+                static START: OnceLock<Result<(), String>> = OnceLock::new();
+                match START.get_or_init(|| control::start(control_state().clone())) {
+                    Ok(()) => String::new(),
+                    Err(error) => format!("MCP недоступен: {error}"),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                "MCP недоступен на этой платформе".into()
+            }
+        })
+        .await
+    }
+    /// Set the server profile used by MCP requests without an explicit profile.
+    pub fn select_profile(profile: String) -> String {
+        #[cfg(unix)]
+        {
+            let p: serde_json::Value = match serde_json::from_str(&profile) {
+                Ok(p) => p,
+                Err(e) => return format!("Ошибка: {e}"),
+            };
+            let selected = if p["kind"] == "server" {
+                match serde_json::from_value::<vpn_core::PinnedProfile>(p) {
+                    Ok(profile) => Some(profile),
+                    Err(e) => return format!("Ошибка выбора профиля: {e}"),
+                }
+            } else {
+                None
+            };
+            match control_state().selected.lock() {
+                Ok(mut slot) => {
+                    *slot = selected;
+                    String::new()
+                }
+                Err(_) => "Ошибка выбора профиля".into(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = profile;
+            String::new()
+        }
+    }
+    pub async fn profiles() -> String {
+        background(move || {
+        let result = (|| -> Result<_, String> {
+            let mut profiles = Vec::new();
+            for p in vpn_core::list_connectable_profiles()? {
+                profiles.push(serde_json::json!({"kind":"server", "label":format!("{} · {}", p["server_name"].as_str().unwrap_or("Сервер"), p["email"].as_str().unwrap_or("")), "server_id":p["server_id"], "inbound_id":p["inbound_id"], "email":p["email"], "country":p["country"]}));
+            }
+            for p in vpn_core::list_imported_profiles()? {
+                profiles.push(serde_json::json!({"kind":"imported", "label":format!("{} · {}", p["host"].as_str().unwrap_or("Импорт"), p["name"].as_str().unwrap_or("")), "id":p["id"], "country":p["country"]}));
+            }
+            Ok(profiles)
+        })();
+        match result { Ok(p) => serde_json::json!({"profiles":p}).to_string(), Err(e) => serde_json::json!({"error":e}).to_string() }
+
+        }).await
+    }
+    pub async fn status() -> String {
+        background(move || match vpn_core::helper::status() {
+            Ok(true) => {
+                vpn_core::probe::set_tunnel_up(true);
+                "Подключено".into()
+            }
+            Ok(false) => {
+                vpn_core::probe::set_tunnel_up(false);
+                "Отключено".into()
+            }
+            Err(e) => {
+                vpn_core::probe::set_tunnel_up(true);
+                format!("Статус недоступен: {e}")
+            }
+        })
+        .await
+    }
+    pub async fn connect(profile: String) -> String {
+        background(move || {
+            let result = (|| -> Result<String, String> {
+                #[cfg(unix)]
+                let _operation = control_state()
+                    .operation
+                    .lock()
+                    .map_err(|_| "Управление VPN недоступно")?;
+                let p: serde_json::Value =
+                    serde_json::from_str(&profile).map_err(|e| e.to_string())?;
+                if p["kind"] == "imported" {
+                    vpn_core::vpn_control::connect_imported_inner(
+                        &Default::default(),
+                        p["id"].as_str().unwrap_or(""),
+                    )
+                } else {
+                    vpn_core::vpn_control::connect_profile_inner(
+                        &Default::default(),
+                        p["server_id"].as_str().unwrap_or(""),
+                        p["inbound_id"].as_u64().unwrap_or(0),
+                        p["email"].as_str().unwrap_or(""),
+                    )
+                }
+            })();
+            result.unwrap_or_else(|e| format!("Ошибка: {e}"))
+        })
+        .await
+    }
+    pub async fn disconnect() -> String {
+        background(move || {
+            #[cfg(unix)]
+            let _operation = match control_state().operation.lock() {
+                Ok(lock) => lock,
+                Err(_) => return "Ошибка: управление VPN недоступно".into(),
+            };
+            match vpn_core::vpn_control::stop_vpn_inner(&Default::default()) {
+                Ok(()) => "Отключено".into(),
+                Err(e) => format!("Ошибка: {e}"),
+            }
+        })
+        .await
+    }
+    /// Import profiles or an HTTPS subscription.
+    pub async fn import(text: String) -> String {
+        background(move || {
+            if text.trim().is_empty() {
+                return "Ошибка: буфер пуст".into();
+            }
+            let result = if let Some(url) = vpn_core::subscription::subscription_url(&text) {
+                vpn_core::subscription::add_subscription(url)
+                    .map(|_| "Подписка сохранена".to_string())
+            } else {
+                vpn_core::import_profiles(&text, None)
+                    .map(|v| format!("Импортировано конфигураций: {}", v.len()))
+            };
+            result.unwrap_or_else(|e| format!("Ошибка: {e}"))
+        })
+        .await
+    }
+    /// Delete an imported profile.
+    pub async fn delete_profile(id: String) -> String {
+        background(move || {
+            vpn_core::delete_imported_profile(&id)
+                .map(|_| "Профиль удалён".into())
+                .unwrap_or_else(|e| format!("Ошибка: {e}"))
+        })
+        .await
+    }
+    /// List saved subscriptions without exposing their URLs.
+    pub async fn subscriptions() -> String {
+        background(move || match vpn_core::subscription::list_subscriptions() {
+            Ok(items) => serde_json::json!({"subscriptions": items}).to_string(),
+            Err(e) => serde_json::json!({"error": e}).to_string(),
+        })
+        .await
+    }
+    /// Refresh or remove a subscription, or add one of its configurations.
+    pub async fn subscription_action(action: String, id: String, item: String) -> String {
+        background(move || {
+            let result = match action.as_str() {
+                "refresh" => {
+                    vpn_core::subscription::refresh_subscription(&id).map(|_| "Подписка обновлена")
+                }
+                "delete" => {
+                    vpn_core::subscription::delete_subscription(&id).map(|_| "Подписка удалена")
+                }
+                "add" => vpn_core::subscription::add_subscription_item(&id, &item)
+                    .map(|_| "Конфигурация добавлена"),
+                _ => Err("Неизвестное действие".into()),
+            };
+            result
+                .map(str::to_owned)
+                .unwrap_or_else(|e| format!("Ошибка: {e}"))
+        })
+        .await
+    }
+    /// Read bypass settings.
+    pub async fn settings() -> String {
+        background(move || match vpn_core::read_bypass() {
+            Ok(bypass) => {
+                serde_json::json!({"bypass": bypass, "log": vpn_core::helper::log_level().ok()})
+                    .to_string()
+            }
+            Err(e) => serde_json::json!({"error": e}).to_string(),
+        })
+        .await
+    }
+    /// Validate and save bypass settings; changes apply on the next connection.
+    pub async fn save_settings(settings: String, log: String) -> String {
+        background(move || {
+            let result = (|| -> Result<String, String> {
+                let bypass: vpn_core::profile::Bypass =
+                    serde_json::from_str(&settings).map_err(|e| e.to_string())?;
+                vpn_core::write_bypass(bypass.validated()?)?;
+                if log == "info" || log == "warning" {
+                    vpn_core::helper::set_log_level(&log)?;
+                }
+                Ok("Настройки сохранены; применятся при следующем подключении".into())
+            })();
+            result.unwrap_or_else(|e| format!("Ошибка сохранения: {e}"))
+        })
+        .await
+    }
+    /// Read helper counters.
+    pub async fn stats() -> String {
+        background(move || match vpn_core::helper::stats() {
+            Ok(v) => v.to_string(),
+            Err(_) => "null".into(),
+        })
+        .await
+    }
+}
