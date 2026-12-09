@@ -188,7 +188,7 @@ fn install_command(
         helper = shell_quote(&helper.to_string_lossy()), xray = shell_quote(&xray.to_string_lossy()), awg = shell_quote(&awg.to_string_lossy()), awg_dest = shell_quote(AWG_DEST),
         geo_verify = geo_verify, geo_stage = geo_stage, geo_install = geo_install,
         label = LABEL, helper_dest = shell_quote(HELPER_DEST), xray_dest = shell_quote(XRAY_DEST),
-        plist = shell_quote(&plist), plist_dest = shell_quote(PLIST_DEST),
+        plist = shell_quote(plist), plist_dest = shell_quote(PLIST_DEST),
     )
 }
 

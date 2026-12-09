@@ -46,13 +46,8 @@ fn same_host(a: &str, b: &str) -> bool {
     crate::ssh_host(a).eq_ignore_ascii_case(crate::ssh_host(b))
 }
 
-/// Adds a host record for every panel or AmneziaWG server that has none yet (servers created before hosts existed).
-pub fn adopt(
-    hosts: &mut Vec<Host>,
-    panels: &[crate::Server],
-    awg: &[crate::amnezia::AwgServer],
-) -> Result<bool, String> {
-    let mut changed = false;
+/// Adds a host record for every panel server that has none yet.
+pub fn adopt(hosts: &mut Vec<Host>, panels: &[crate::Server]) -> Result<bool, String> {
     let known: Vec<(String, String, Option<String>, Option<String>)> = panels
         .iter()
         .filter_map(|s| {
@@ -63,15 +58,31 @@ pub fn adopt(
                 s.country.clone(),
             ))
         })
-        .chain(awg.iter().map(|s| {
+        .collect();
+    adopt_known(hosts, known)
+}
+
+#[cfg(unix)]
+fn adopt_awg(hosts: &mut Vec<Host>, awg: &[crate::amnezia::AwgServer]) -> Result<bool, String> {
+    let known = awg
+        .iter()
+        .map(|s| {
             (
                 s.name.clone(),
                 s.ssh_target.clone(),
                 s.ssh_key.clone(),
                 s.country.clone(),
             )
-        }))
+        })
         .collect();
+    adopt_known(hosts, known)
+}
+
+fn adopt_known(
+    hosts: &mut Vec<Host>,
+    known: Vec<(String, String, Option<String>, Option<String>)>,
+) -> Result<bool, String> {
+    let mut changed = false;
     for (name, ssh_target, ssh_key, country) in known {
         if hosts.iter().any(|h| same_host(&h.ssh_target, &ssh_target)) {
             continue;
@@ -90,11 +101,13 @@ pub fn adopt(
 
 pub fn list_hosts() -> Result<Vec<Host>, String> {
     let mut hosts = read_hosts()?;
-    if adopt(
-        &mut hosts,
-        &crate::list_servers()?,
-        &crate::amnezia::list_servers()?,
-    )? {
+    let changed = adopt(&mut hosts, &crate::list_servers()?)?;
+    #[cfg(unix)]
+    let changed = {
+        let awg_changed = adopt_awg(&mut hosts, &crate::amnezia::list_servers()?)?;
+        changed || awg_changed
+    };
+    if changed {
         write_hosts(&hosts)?;
     }
     Ok(hosts)
@@ -171,6 +184,7 @@ pub fn delete_host(id: &str) -> Result<(), String> {
     }) {
         crate::delete_server(&panel.id)?;
     }
+    #[cfg(unix)]
     for awg in crate::amnezia::list_servers()?
         .into_iter()
         .filter(|s| same_host(&s.ssh_target, &host.ssh_target))
@@ -182,7 +196,7 @@ pub fn delete_host(id: &str) -> Result<(), String> {
     write_hosts(&hosts)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     fn awg(name: &str, target: &str) -> crate::amnezia::AwgServer {
@@ -199,9 +213,9 @@ mod tests {
     #[test]
     fn adopts_servers_without_host_once() {
         let mut hosts = vec![];
-        assert!(adopt(&mut hosts, &[], &[awg("A", "root@1.2.3.4:22")]).unwrap());
+        assert!(adopt_awg(&mut hosts, &[awg("A", "root@1.2.3.4:22")]).unwrap());
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].country.as_deref(), Some("DE"));
-        assert!(!adopt(&mut hosts, &[], &[awg("A", "root@1.2.3.4")]).unwrap());
+        assert!(!adopt_awg(&mut hosts, &[awg("A", "root@1.2.3.4")]).unwrap());
     }
 }

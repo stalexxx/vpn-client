@@ -389,7 +389,7 @@ fn run_tui(args: Args) -> io::Result<()> {
         } else {
             fresh.rates = snap.rates;
         }
-        if tick % 5 != 0 {
+        if !tick.is_multiple_of(5) {
             fresh.log = std::mem::take(&mut snap.log);
         }
         if let Some(c) = fresh.counters {
@@ -407,7 +407,7 @@ fn run_tui(args: Args) -> io::Result<()> {
             visible_ip = ip.unwrap_or_else(|| "?".to_owned());
         }
         tick += 1;
-        if tick % 30 == 0 {
+        if tick.is_multiple_of(30) {
             spawn_ip_lookup(ip_tx.clone());
         }
 
