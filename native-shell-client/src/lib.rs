@@ -41,6 +41,13 @@ pub struct Vpn;
 
 #[module]
 impl Vpn {
+    /// Application version and the build timestamp.
+    pub fn build_version() -> String {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../nsh.json")).unwrap_or_default();
+        let version = manifest["version"].as_str().unwrap_or("unknown");
+        format!("v{version} · {}", env!("VPN_BUILD_NUMBER"))
+    }
     /// Start background reachability checks for configured profiles.
     pub fn start_probes() {
         let _ = probes();
@@ -269,5 +276,24 @@ impl Vpn {
             Err(_) => "null".into(),
         })
         .await
+    }
+
+    /// Open the separately installed VPN Admin app on macOS.
+    pub fn open_admin() -> String {
+        #[cfg(target_os = "macos")]
+        {
+            match std::process::Command::new("open")
+                .args(["-b", "local.vpn-admin.nativeshell"])
+                .status()
+            {
+                Ok(status) if status.success() => String::new(),
+                Ok(_) => "Не удалось открыть VPN Admin. Проверьте, что приложение установлено.".into(),
+                Err(error) => format!("Не удалось запустить VPN Admin: {error}"),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "Запуск админки из клиента пока поддерживается на macOS.".into()
+        }
     }
 }

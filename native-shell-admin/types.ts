@@ -1,0 +1,10 @@
+export type ImportedProfile = { id: string; name: string };
+export type SshKey = { name: string };
+export type Entry = { id: string; panel_id?: string; awg_id?: string };
+export type Template = { id: string; name: string; remark: string; port: number; path: string };
+export type Panel = { id: string; name: string; url: string; ssh_target?: string };
+export type Inbound = { id: number; remark: string; port: number; protocol: string };
+export type PanelClient = { email: string; inbound_id: number; inbound_name: string };
+export type Awg = { id: string; ssh_target: string };
+export type Client = { name: string; address: string };
+export type Host = { id: string; name: string; ssh_target: string; ssh_key?: string };

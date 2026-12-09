@@ -1,8 +1,9 @@
-import { Clipboard, Image, mount, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, mount, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { currentWindow, Tray } from "nsh/desktop";
 import { Vpn } from "vpnclient/native";
-import globe from "./globe.svg";
+import trayConnected from "./tray-connected.svg";
+import trayDisconnected from "./tray-disconnected.svg";
 
 type Profile = { kind: string; label: string; id?: string; server_id?: string; inbound_id?: number; email?: string; country?: string };
 type Item = { id: string; name: string; transport?: string; security?: string; added: boolean };
@@ -12,7 +13,7 @@ type Traffic = { down: number; up: number; downRate: number | null; upRate: numb
 type Probe = { ms: number | null; udp: boolean; error: string | null };
 type Page = "profiles" | "subscriptions" | "settings";
 
-const buttonStyle = { backgroundColor: "#273c5c", padding: 10, borderRadius: 8 };
+const buttonStyle = { backgroundColor: "#2c3947", padding: 10, borderRadius: 8 };
 const labelStyle = { color: "#ffffff" };
 function Button(props: { label: string; press: () => void }) {
   return <View role="button" onPress={props.press} style={buttonStyle}><Text style={labelStyle}>{props.label}</Text></View>;
@@ -76,7 +77,7 @@ function App() {
       if (connected) void refreshIp();
       else { ipGeneration++; exitIp.set(""); }
     }
-    Tray.set({ title: [{ text: value === "Подключено" ? "●" : "○" }], tooltip: `VPN: ${value}` });
+    Tray.set({ icon: value === "Подключено" ? trayConnected : trayDisconnected, tooltip: `VPN: ${value}` });
     if (value !== "Подключено") { previous = null; traffic.set(null); history.set({ vpn: [], direct: [] }); return; }
     const now: Counters | null = JSON.parse(await Vpn.stats());
     if (!now || !now.vpn || !now.direct) { previous = null; traffic.set(null); history.set({ vpn: [], direct: [] }); return; }
@@ -139,24 +140,28 @@ function App() {
   void refreshStatus().then(() => { void refreshProfiles(); Vpn.startProbes(); refreshProbes(); });
   setInterval(() => { void refreshStatus(); }, 1000);
   setInterval(refreshProbes, 5000);
-  return <View style={{ flex: 1, backgroundColor: "#071329", backgroundImage: "linear-gradient(145deg, #122547 0%, #071329 70%, #050e20 100%)", padding: 16, gap: 12 }}>
-    <View desktop={{ windowDrag: true }} style={{ height: 32, flexDirection: "row", justifyContent: "flex-end", alignItems: "center" }}>
+  function Header() {
+    return <View desktop={{ windowDrag: true }} style={{ height: 32, flexDirection: "row", justifyContent: "flex-end", alignItems: "center" }}>
+      <Text style={{ color: "#92a6c0", fontSize: 11, marginRight: 12 }}>{Vpn.buildVersion()}</Text>
       <Text style={{ color: "#48d9ff", fontSize: 18 }}>◉  </Text><Text style={{ color: "#eef6ff", fontSize: 15, fontWeight: "bold" }}>VPN</Text><Text style={{ color: "#8aa3c1", fontSize: 15 }}> CLIENT</Text>
-    </View>
-    {page() !== "settings" && <View style={{ flex: 1, flexDirection: "row", gap: 12, minHeight: 0 }}>
-      <View style={{ flex: 5, gap: 10, minWidth: 0 }}>
-        <View style={{ flex: 1, backgroundColor: "#020a20", borderColor: "#23577b", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
-          <Image src={globe} style={{ position: "absolute", width: "100%", height: "100%", objectFit: "cover" }} />
-          <View role="button" onPress={() => { const p = profiles().find(p => key(p) === selected()); if (status() === "Подключено") { void run(async () => { message.set(await Vpn.disconnect()); await refreshStatus(); }); } else if (p) { void run(async () => { message.set(await Vpn.connect(JSON.stringify(p))); await refreshStatus(); if (lastConnected) void refreshIp(); }); } }} style={{ width: 138, height: 138, borderRadius: 69, borderWidth: 3, borderColor: status() === "Подключено" ? "#d994ff" : "#53caff", backgroundColor: "#11122e", backgroundImage: "linear-gradient(145deg, #25133e 0%, #080f23 100%)", boxShadow: "0px 0px 28px #a04de955", alignItems: "center", justifyContent: "center", gap: 6 }}>
-            <Text style={{ color: status() === "Подключено" ? "#d994ff" : "#75d9ff", fontSize: 48 }}>⏻</Text>
+    </View>;
+  }
+
+  function ConnectionPanel() {
+    return <View style={{ flex: 1, backgroundColor: "#101a30", backgroundImage: "linear-gradient(145deg, #242039 0%, #131c31 50%, #0c2531 100%)", borderColor: "#39435d", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
+          <View role="button" onPress={() => { const p = profiles().find(p => key(p) === selected()); if (status() === "Подключено") { void run(async () => { message.set(await Vpn.disconnect()); await refreshStatus(); }); } else if (p) { void run(async () => { message.set(await Vpn.connect(JSON.stringify(p))); await refreshStatus(); if (lastConnected) void refreshIp(); }); } }} style={{ width: 150, height: 150, borderRadius: 75, borderWidth: 2, borderColor: status() === "Подключено" ? "#d2adff" : "#84daef", backgroundColor: "#171a30", backgroundImage: "linear-gradient(145deg, #2d2948 0%, #14192c 85%)", boxShadow: status() === "Подключено" ? "0px 0px 30px #b084ff66" : "0px 0px 26px #54c8eb55", alignItems: "center", justifyContent: "center", gap: 6 }}>
+            <Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#75d9ff", fontSize: 43 }}>⏻</Text>
             <Text style={{ color: "#ffffff", fontSize: 15 }}>{status() === "Подключено" ? "Отключить" : "Подключить"}</Text>
           </View>
-          <View style={{ backgroundColor: "#0b1830", padding: 10, borderRadius: 8, marginTop: 10 }}><Text style={{ color: status() === "Подключено" ? "#d994ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{status().toUpperCase()}</Text></View>
-          <View style={{ backgroundColor: "#101b36", padding: 8, borderRadius: 8, marginTop: 6 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
-          {Boolean(exitIp()) && <View style={{ backgroundColor: "#101b36", padding: 8, borderRadius: 8, marginTop: 6 }}><Text style={{ color: "#e9f3ff" }}>IP {exitIp()}</Text></View>}
-        </View>
-        <View style={{ flexDirection: "column", gap: 8 }}>
-          {["VPN", "Напрямую"].map((name, index) => <View style={{ minHeight: 68, backgroundColor: "#10213b", backgroundImage: "linear-gradient(145deg, #152d4a 0%, #0b1830 100%)", borderWidth: 1, borderColor: "#274b6e", borderRadius: 9, padding: 12, gap: 7 }}>
+          <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{status()}</Text></View>
+          <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
+          {Boolean(exitIp()) && <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>IP {exitIp()}</Text></View>}
+        </View>;
+  }
+
+  function TrafficPanels() {
+    return <View style={{ flexDirection: "column", gap: 8 }}>
+          {["VPN", "Напрямую"].map((name, index) => <View style={{ minHeight: 68, backgroundColor: "#19232d", borderWidth: 1, borderColor: "#303d49", borderRadius: 9, padding: 12, gap: 7 }}>
             <Text style={{ color: "#91a3bc", fontSize: 14 }}>{index === 0 ? "Через VPN" : name}</Text>
             <View style={{ flexDirection: "row", gap: 12 }}>
               {(["Скорость", "Объём"] as const).map((column, col) => <View style={{ flex: 1, gap: 3 }}>
@@ -164,61 +169,71 @@ function App() {
                 {(["down", "up"] as const).map(direction => {
                   const data = traffic()?.[index === 0 ? "vpn" : "direct"];
                   const value = data ? (col === 0 ? (direction === "down" ? data.downRate : data.upRate) : data[direction]) : null;
-                  return <Text style={{ color: "#f1f5ff", fontSize: 14 }}>{direction === "down" ? "↓ In   " : "↑ Out "}{value === null ? "—" : `${bytes(value)}${col === 0 ? "/с" : ""}`}</Text>;
+                  return <Text style={{ color: direction === "down" ? "#60dfd0" : "#d2a3ff", fontSize: 14 }}>{direction === "down" ? "↓ In   " : "↑ Out "}{value === null ? "—" : `${bytes(value)}${col === 0 ? "/с" : ""}`}</Text>;
                 })}
               </View>)}
             </View>
-            <View style={{ width: "100%", height: 44, flexDirection: "row", alignItems: "flex-end", gap: 1 }}>
+            <View style={{ width: "100%", height: 24, flexDirection: "row", alignItems: "flex-end", gap: 1 }}>
               {(() => {
                 const samples = history()[index === 0 ? "vpn" : "direct"];
                 const peak = Math.max(1, ...samples.flat());
                 return Array.from({ length: 36 }, (_, slot) => {
                   const sample = samples[slot - (36 - samples.length)];
-                  return <View style={{ flex: 1, height: 44, flexDirection: "row", alignItems: "flex-end", gap: 1 }}>
-                    {sample && <View style={{ flex: 1, height: Math.max(1, sample[0] / peak * 42), backgroundColor: "#10cde9" }} />}
-                    {sample && <View style={{ flex: 1, height: Math.max(1, sample[1] / peak * 42), backgroundColor: "#a365f7" }} />}
+                  return <View style={{ flex: 1, height: 24, flexDirection: "row", alignItems: "flex-end", gap: 1 }}>
+                    {sample && <View style={{ flex: 1, height: Math.max(1, sample[0] / peak * 23), backgroundColor: "#60dfd0" }} />}
+                    {sample && <View style={{ flex: 1, height: Math.max(1, sample[1] / peak * 23), backgroundColor: "#d2a3ff" }} />}
                   </View>;
                 });
               })()}
             </View>
           </View>)}
-        </View>
-      </View>
-      <View style={{ flex: 4, minWidth: 270, backgroundColor: "#10213b", backgroundImage: "linear-gradient(145deg, #142a47 0%, #0b1830 100%)", borderWidth: 1, borderColor: "#334f74", borderRadius: 14, padding: 14, gap: 12 }}>
+        </View>;
+  }
+
+  function ServersPanel() {
+    return <View style={{ flex: 4, minWidth: 270, backgroundColor: "#19232d", borderWidth: 1, borderColor: "#303d49", borderRadius: 14, padding: 14, gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ color: "#f2f5ff", fontSize: 22, fontWeight: "bold" }}>Серверы {profiles().length}</Text>
+          <Text style={{ color: "#f2f5ff", fontSize: 19, fontWeight: "bold" }}>Серверы · {profiles().length}</Text>
           <View role="button" onPress={() => { Vpn.probeNow(); refreshProbes(); void refreshProfiles(); }}><Text style={{ color: "#99aac3", fontSize: 13 }}>Обновить пинги</Text></View>
         </View>
         <Scroll style={{ flex: 1 }}><View style={{ gap: 8 }}>
-          {profiles().map(p => <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 9, borderWidth: 1, borderColor: selected() === key(p) ? "#5a9dff" : "#1d304c", backgroundColor: selected() === key(p) ? "#1e3b66" : "#101c31", backgroundImage: selected() === key(p) ? "linear-gradient(115deg, #174b78 0%, #20204c 100%)" : "linear-gradient(115deg, #14243d 0%, #0a1529 100%)", padding: 10, gap: 8 }}>
+          {profiles().map(p => <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 9, borderWidth: 1, borderColor: selected() === key(p) ? "#579e94" : "#263541", backgroundColor: selected() === key(p) ? "#203e40" : "#202d38", padding: 10, gap: 8 }}>
             <View role="button" onPress={() => { void selectProfile(p); }} style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <Text style={{ color: selected() === key(p) ? "#69aaff" : "#566984", fontSize: 20 }}>{selected() === key(p) ? "◉" : "○"}</Text>
+              <Text style={{ color: selected() === key(p) ? "#83d3c2" : "#566984", fontSize: 20 }}>{selected() === key(p) ? "◉" : "○"}</Text>
               <View style={{ flex: 1, gap: 3 }}><Text style={{ color: "#f1f5ff", fontSize: 15 }}>{flag(p.country)} {p.label.split(" · ")[0]}</Text><Text style={{ color: "#9baec8", fontSize: 12 }}>{p.label.split(" · ").slice(1).join(" · ")}</Text></View>
             </View>
             <Text style={{ color: probeResults()[key(p)]?.udp ? "#95a8bf" : probeResults()[key(p)]?.ms == null ? "#ff858e" : probeResults()[key(p)].ms! < 150 ? "#62d6a0" : probeResults()[key(p)].ms! < 400 ? "#f4b860" : "#ff858e", fontSize: 12 }}>{!probeResults()[key(p)] ? "Проверка…" : probeResults()[key(p)].udp ? "● UDP" : probeResults()[key(p)].ms == null ? "● Недоступен" : `● ${probeResults()[key(p)].ms} мс`}</Text>
-            {p.kind === "imported" && <View role="button" onPress={() => { if (armed() === key(p)) { void run(async () => { message.set(await Vpn.deleteProfile(p.id || "")); armed.set(""); await refreshProfiles(); }); } else armed.set(key(p)); }}><Text style={{ color: "#ff858e" }}>{armed() === key(p) ? "Точно?" : "×"}</Text></View>}
+            {p.kind === "imported" && <View role="button" onPress={() => { if (armed() === key(p)) { void run(async () => { message.set(await Vpn.deleteProfile(p.id || "")); armed.set(""); await refreshProfiles(); }); } else armed.set(key(p)); }}><Text style={{ color: armed() === key(p) ? "#ff858e" : "#96a5b4" }}>{armed() === key(p) ? "Точно?" : "×"}</Text></View>}
           </View>)}
           {profiles().length === 0 && <Text style={{ color: "#a8c6e8" }}>Нет доступных профилей</Text>}
         </View></Scroll>
-      </View>
-    </View>}
-    {page() === "settings" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => { page.set("profiles"); void refreshProfiles(); }} /></View>}
-    {page() === "settings" && <Scroll style={{ flex: 1 }}><View style={{ gap: 12 }}>
+      </View>;
+  }
+
+  function SettingsPanel() {
+    return <Scroll style={{ flex: 1 }}><View style={{ gap: 12 }}>
       <Text style={{ color: "#a8c6e8" }}>Исключения направляются мимо VPN. Изменения применяются при следующем подключении.</Text>
       <Button label={`${bittorrent() ? "☑" : "☐"} BitTorrent (шифрованные соединения могут не распознаться)`} press={() => bittorrent.set(!bittorrent())} />
       <Text style={labelStyle}>Домены, IP, подсети и списки geosite/geoip — по одному в строке</Text>
       <Input multiline value={entries()} onChange={e => entries.set(e.value)} placeholder="example.com" style={{ color: "#ffffff", backgroundColor: "#14243c", padding: 10, minHeight: 140 }} />
       {log() !== null && <Button label={`${log() === "info" ? "☑" : "☐"} Подробный журнал Xray (содержит адреса сайтов)`} press={() => log.set(log() === "info" ? "warning" : "info")} />}
       <Button label="Сохранить" press={() => { if (!settingsLoaded()) return; const lines = entries().split(/\r?\n/).map(x => x.trim()).filter(Boolean); void run(async () => { const result = await Vpn.saveSettings(JSON.stringify({ bittorrent: bittorrent(), entries: lines }), log() !== logSaved() ? (log() || "") : ""); message.set(result); if (!result.startsWith("Ошибка")) logSaved.set(log()); }); }} />
-    </View></Scroll>}
-    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+    </View></Scroll>;
+  }
+
+  function Footer() {
+    return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
       <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>
       <Button label="Импорт из буфера" press={() => { void importClipboard(); }} />
       <Button label="Подписки" press={() => { page.set("subscriptions"); void refreshSubscriptions(); }} />
+      <Button label="Админка" press={() => { const result = Vpn.openAdmin(); if (result) message.set(result); }} />
       <Button label="Настройки" press={() => { void openSettings(); }} />
-    </View>
-    {page() === "subscriptions" && <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "#000000aa", justifyContent: "center", alignItems: "center", padding: 16 }}>
-      <View style={{ width: "100%", maxWidth: 560, height: "100%", maxHeight: 640, backgroundColor: "#192133", backgroundImage: "linear-gradient(150deg, #1d293e 0%, #171e30 100%)", borderColor: "#485b77", borderWidth: 1, borderRadius: 12, padding: 20, gap: 16 }}>
+    </View>;
+  }
+
+  function SubscriptionsDialog() {
+    return <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "#000000aa", justifyContent: "center", alignItems: "center", padding: 16 }}>
+      <View style={{ width: "100%", maxWidth: 560, height: "100%", maxHeight: 640, backgroundColor: "#192133", borderColor: "#485b77", borderWidth: 1, borderRadius: 12, padding: 20, gap: 16 }}>
         <Text style={{ color: "#f0f2fa", fontSize: 20, fontWeight: "bold" }}>Подписки</Text>
         <Scroll style={{ flex: 1, minHeight: 0 }}><View style={{ gap: 12 }}>
           {subscriptions().length === 0 && <Text style={{ color: "#99a8bf", fontSize: 13 }}>Подписок пока нет. Скопируйте HTTPS-ссылку и нажмите «Импорт из буфера» в главном окне.</Text>}
@@ -240,7 +255,22 @@ function App() {
           <View role="button" onPress={() => { page.set("profiles"); armed.set(""); }} style={{ padding: 8 }}><Text style={{ color: "#99a8bf", fontSize: 14 }}>Закрыть</Text></View>
         </View>
       </View>
+    </View>;
+  }
+
+  return <View style={{ flex: 1, backgroundColor: "#10171e", padding: 16, gap: 12 }}>
+    <Header />
+    {page() !== "settings" && <View style={{ flex: 1, flexDirection: "row", gap: 12, minHeight: 0 }}>
+      <View style={{ flex: 5, gap: 10, minWidth: 0 }}>
+    <ConnectionPanel />
+    <TrafficPanels />
+      </View>
+    <ServersPanel />
     </View>}
+    {page() === "settings" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => { page.set("profiles"); void refreshProfiles(); }} /></View>}
+    {page() === "settings" && <SettingsPanel />}
+    <Footer />
+    {page() === "subscriptions" && <SubscriptionsDialog />}
   </View>;
 }
 mount(App);

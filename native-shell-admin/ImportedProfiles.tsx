@@ -1,0 +1,10 @@
+import { Scroll, Text, View } from "nsh";
+import { Input } from "nsh/base";
+import { Admin } from "vpnadmin/native";
+import type { AppState } from "./state";
+import { button } from "./styles";
+
+export function ImportedProfiles(props: { state: AppState }) {
+  const { imported, importText, renameId, renameValue, armed, name, busy, refreshImported, run, field } = props.state;
+  return (<View style={{ gap: 10 }}><Text style={{ color: "#fff", fontSize: 24 }}>Импортированные профили</Text><Input multiline value={importText()} onChange={e => importText.set(e.value)} placeholder="Ссылка или конфигурация" style={{ ...field, minHeight: 100 }} /><View role="button" style={button} onPress={() => { if (!busy()) void run(async () => { const result = await Admin.importProfiles(importText()); if (!JSON.parse(result).error) { importText.set(""); await refreshImported(); } return result; }); }}><Text style={{ color: "#fff" }}>Импортировать</Text></View>{imported().map(profile => <View style={{ gap: 6 }}><Text style={{ color: "#fff" }}>{profile.name}</Text><View role="button" style={button} onPress={() => { renameId.set(profile.id); renameValue.set(profile.name); }}><Text style={{ color: "#fff" }}>Переименовать</Text></View>{renameId() === profile.id ? <View style={{ gap: 6 }}><Input value={renameValue()} onChange={e => renameValue.set(e.value)} style={field} /><View role="button" style={button} onPress={() => { if (!busy()) void run(async () => { const result = await Admin.renameProfile(profile.id, renameValue()); if (!JSON.parse(result).error) { renameId.set(""); await refreshImported(); } return result; }); }}><Text style={{ color: "#fff" }}>Сохранить</Text></View></View> : null}<View role="button" style={button} onPress={() => { const key = `profile:${profile.id}`; if (armed() !== key) { armed.set(key); return; } armed.set(""); if (!busy()) void run(async () => { const result = await Admin.deleteProfile(profile.id); if (!JSON.parse(result).error) await refreshImported(); return result; }); }}><Text style={{ color: "#fff" }}>{armed() === `profile:${profile.id}` ? "Подтвердить удаление профиля" : "Удалить профиль"}</Text></View></View>)}</View>);
+}

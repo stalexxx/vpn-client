@@ -9454,7 +9454,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpn-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "crossterm",
@@ -9477,7 +9477,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-desktop"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "qrcode 0.15.0",
@@ -9492,7 +9492,7 @@ dependencies = [
 
 [[package]]
 name = "vpn-gpui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "gpui",
  "libc",
