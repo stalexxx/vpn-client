@@ -22,6 +22,7 @@ android {
 
 dependencies {
     implementation files('libs/engine.aar')
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation 'com.zaneschepke:amneziawg-android:2.3.7'
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 }

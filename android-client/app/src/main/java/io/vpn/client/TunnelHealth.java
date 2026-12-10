@@ -65,10 +65,12 @@ final class TunnelHealth {
             if (current != generation) return;
             if (ip != null && isIpAddress(ip)) {
                 Session.health(Session.HEALTHY, "Внешний IP: " + ip);
-                if (!xray) notifyAwg(context, "Подключено · IP " + ip);
+                if (xray) XrayService.updateNotification(context, "Подключено · IP " + ip);
+                else notifyAwg(context, "Подключено · IP " + ip);
             } else {
-                Session.health(Session.FAILED, "Нет ответа через VPN. Проверяем снова…");
-                if (!xray) notifyAwg(context, "Нет ответа через VPN");
+                Session.health(Session.FAILED, "Не удалось проверить VPN через ipify. Повторяем…");
+                if (xray) XrayService.updateNotification(context, "Не удалось проверить VPN через ipify");
+                else notifyAwg(context, "Не удалось проверить VPN через ipify");
             }
             WORK.schedule(() -> check(context, current, port, user, password, xray), 30, TimeUnit.SECONDS);
         }
@@ -130,7 +132,25 @@ final class TunnelHealth {
                 String status = reader.readLine();
                 if (status == null || !status.matches("HTTP/1\\.[01] 200(?: .*)?")) throw new java.io.IOException();
                 String line;
-                while ((line = reader.readLine()) != null && !line.isEmpty()) {}
+                boolean chunked = false;
+                while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                    if (line.toLowerCase(java.util.Locale.ROOT).startsWith("transfer-encoding:")
+                            && line.toLowerCase(java.util.Locale.ROOT).contains("chunked")) chunked = true;
+                }
+                if (chunked) {
+                    String size = reader.readLine();
+                    if (size == null) throw new java.io.IOException();
+                    int length = Integer.parseInt(size.split(";", 2)[0].trim(), 16);
+                    if (length < 1 || length > 45) throw new java.io.IOException();
+                    char[] data = new char[length];
+                    int position = 0;
+                    while (position < length) {
+                        int count = reader.read(data, position, length - position);
+                        if (count < 0) throw new java.io.IOException();
+                        position += count;
+                    }
+                    return new String(data).trim();
+                }
                 String body = reader.readLine();
                 return body == null ? null : body.trim();
             }
@@ -164,13 +184,13 @@ final class TunnelHealth {
 
     private static void notifyAwg(Context context, String message) {
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        manager.createNotificationChannel(new NotificationChannel("awg_status", "AmneziaWG VPN",
-                NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class),
-                PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(context, "awg_status")
-                .setSmallIcon(R.drawable.ic_vpn_status).setContentTitle("VPN Client")
-                .setContentText(message).setContentIntent(open).setOngoing(true).build();
+        NotificationChannel channel = new NotificationChannel("vpn_status_awg", "Статус AmneziaWG VPN",
+                NotificationManager.IMPORTANCE_DEFAULT);
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+        Notification notification = AwgService.notification(context, message);
         try { manager.notify(2, notification); } catch (SecurityException ignored) {}
     }
 }

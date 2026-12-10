@@ -3,6 +3,9 @@ package io.vpn.client;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.graphics.Color;
@@ -11,6 +14,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.net.VpnService;
+import android.util.Base64;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -18,6 +22,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -30,11 +36,12 @@ import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import com.google.zxing.integration.android.IntentIntegrator;
+import com.google.zxing.integration.android.IntentResult;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.amnezia.awg.backend.GoBackend;
-import org.amnezia.awg.backend.NoopTunnelActionHandler;
-import org.amnezia.awg.backend.Tunnel;
 import org.amnezia.awg.config.Config;
 
 public final class MainActivity extends Activity {
@@ -42,19 +49,7 @@ public final class MainActivity extends Activity {
     private static final int BG = Color.rgb(10, 17, 23), CARD = Color.rgb(24, 35, 43);
     private static final int TEXT = Color.rgb(239, 246, 241), MUTED = Color.rgb(152, 171, 169);
     private static final int ACCENT = Color.rgb(167, 235, 190);
-    private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
-    private static GoBackend awg;
-    private static final Tunnel AWG = new Tunnel() {
-        @Override public String getName() { return "AmneziaWG"; }
-        @Override public Boolean isIpv4ResolutionPreferred() { return false; }
-        @Override public Boolean isMetered() { return false; }
-        @Override public void onStateChange(State state) {
-            if (state == State.DOWN && Session.state == Session.AWG) {
-                Session.report(Session.IDLE, "Отключено");
-            }
-        }
-    };
-
+    private static final ExecutorService IMPORT_WORK = Executors.newSingleThreadExecutor();
     private static final class Profile {
         String id, name, input;
         Profile(String id, String name, String input) {
@@ -69,8 +64,23 @@ public final class MainActivity extends Activity {
     private String selectedId;
     private LinearLayout list;
     private TextView status, selectedLabel, actionLabel;
-    private Button toggle, add, routingButton;
+    private ImageButton toggle;
+    private Button add;
     private final Runnable refresh = this::render;
+    private final BroadcastReceiver awgState = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            int state = intent.getIntExtra("state", Session.IDLE);
+            int health = intent.getIntExtra("health", Session.CHECKING);
+            String message = intent.getStringExtra("status");
+            if (message == null) return;
+            // Ignore delayed AWG messages after a different VPN engine has started.
+            if (Session.state == Session.XRAY) return;
+            Session.health = health;
+            Session.report(state, message);
+            Session.health = health;
+            render();
+        }
+    };
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -82,6 +92,9 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         loadProfiles();
+        IntentFilter stateFilter = new IntentFilter(Session.ACTION_STATE);
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(awgState, stateFilter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(awgState, stateFilter);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -91,8 +104,19 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageButton settings = new ImageButton(this);
+        settings.setImageResource(R.drawable.ic_settings);
+        settings.setPadding(dp(10), dp(10), dp(10), dp(10));
+        settings.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        settings.setBackground(shape(CARD, 14));
+        settings.setContentDescription("Настройки");
+        settings.setOnClickListener(v -> showSettings());
+        header.addView(settings, new LinearLayout.LayoutParams(dp(44), dp(44)));
         TextView brand = label("VPN", 25, TEXT, true);
-        header.addView(brand, new LinearLayout.LayoutParams(0, dp(50), 1));
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(0, dp(50), 1);
+        brandParams.leftMargin = dp(12);
+        header.addView(brand, brandParams);
         add = new Button(this);
         add.setText("+ ДОБАВИТЬ");
         add.setTextSize(12);
@@ -102,22 +126,12 @@ public final class MainActivity extends Activity {
         add.setOnClickListener(v -> showAddDialog());
         header.addView(add, new LinearLayout.LayoutParams(dp(125), dp(44)));
         root.addView(header);
-        routingButton = new Button(this);
-        routingButton.setAllCaps(false);
-        routingButton.setTextSize(13);
-        routingButton.setTextColor(MUTED);
-        routingButton.setBackground(shape(CARD, 14));
-        routingButton.setOnClickListener(v -> showRouting());
-        LinearLayout.LayoutParams routingParams = new LinearLayout.LayoutParams(-1, dp(44));
-        routingParams.topMargin = dp(12);
-        root.addView(routingButton, routingParams);
-
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
         hero.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams heroParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
-        heroParams.topMargin = dp(12);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(210));
+        heroParams.topMargin = dp(4);
         root.addView(hero, heroParams);
 
         status = label("", 15, MUTED, false);
@@ -125,24 +139,23 @@ public final class MainActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         hero.addView(status);
 
-        toggle = new Button(this);
-        toggle.setAllCaps(false);
-        toggle.setTextSize(16);
-        toggle.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+        toggle = new ImageButton(this);
+        toggle.setPadding(dp(34), dp(34), dp(34), dp(34));
+        toggle.setScaleType(ImageView.ScaleType.FIT_CENTER);
         toggle.setOnClickListener(v -> toggle());
-        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(dp(168), dp(168));
-        buttonParams.topMargin = dp(24);
+        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(dp(108), dp(108));
+        buttonParams.topMargin = dp(10);
         hero.addView(toggle, buttonParams);
 
         actionLabel = label("", 19, TEXT, true);
         actionLabel.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
-        actionParams.topMargin = dp(22);
+        actionParams.topMargin = dp(8);
         hero.addView(actionLabel, actionParams);
         selectedLabel = label("", 14, MUTED, false);
         selectedLabel.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams selectedParams = new LinearLayout.LayoutParams(-1, -2);
-        selectedParams.topMargin = dp(8);
+        selectedParams.topMargin = dp(3);
         hero.addView(selectedLabel, selectedParams);
 
         TextView heading = label("Конфигурации", 19, TEXT, true);
@@ -155,9 +168,30 @@ public final class MainActivity extends Activity {
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, dp(220)));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         render();
+        if (savedState == null) importIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        importIntent(intent);
+    }
+
+    private void importIntent(Intent intent) {
+        if (intent == null) return;
+        String input = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            input = intent.getData().toString();
+        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            input = intent.getStringExtra(Intent.EXTRA_TEXT);
+        }
+        if (input != null) {
+            if (Session.state == Session.IDLE) addProfile(input);
+            else Toast.makeText(this, "Отключите VPN, чтобы добавить конфигурацию", Toast.LENGTH_LONG).show();
+        }
     }
 
     private int dp(int value) {
@@ -218,12 +252,18 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         Session.listener = refresh;
+        sendBroadcast(new Intent(Session.ACTION_QUERY).setPackage(getPackageName()));
         render();
     }
 
     @Override protected void onPause() {
         if (Session.listener == refresh) Session.listener = null;
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        unregisterReceiver(awgState);
+        super.onDestroy();
     }
 
     private void render() {
@@ -236,23 +276,17 @@ public final class MainActivity extends Activity {
         boolean verified = connected && Session.health == Session.HEALTHY;
         status.setTextColor(verified ? ACCENT : Session.health == Session.FAILED && connected
                 ? Color.rgb(255, 166, 146) : MUTED);
-        toggle.setText("");
         Drawable icon = getDrawable(io.vpn.client.R.drawable.ic_power).mutate();
         icon.setTint(verified ? BG : ACCENT);
-        icon.setBounds(0, 0, dp(56), dp(56));
-        toggle.setCompoundDrawables(null, icon, null, null);
-        toggle.setGravity(Gravity.CENTER);
+        toggle.setImageDrawable(icon);
         toggle.setBackground(shape(verified ? ACCENT : CARD, 100));
         toggle.setContentDescription(connected ? "Отключить VPN" : "Подключить VPN");
         toggle.setEnabled(state != Session.BUSY);
         actionLabel.setText(connected
                 ? Session.health == Session.HEALTHY ? "Подключено"
-                    : Session.health == Session.CHECKING ? "Проверка…" : "Нет соединения"
+                    : Session.health == Session.CHECKING ? "Проверка…" : "Не проверено"
                 : state == Session.BUSY ? "Подождите…" : "Подключить");
         selectedLabel.setText(current == null ? "Выберите конфигурацию" : current.name);
-        routingButton.setText(bypassRussia() ? "Маршрутизация · Россия напрямую" : "Маршрутизация · всё через VPN");
-        routingButton.setEnabled(idle);
-        routingButton.setAlpha(idle ? 1f : 0.5f);
         add.setEnabled(idle);
         add.setAlpha(idle ? 1f : 0.45f);
         list.removeAllViews();
@@ -265,7 +299,8 @@ public final class MainActivity extends Activity {
         }
         for (Profile profile : profiles) {
             boolean active = profile.id.equals(selectedId);
-            LinearLayout row = new LinearLayout(this);
+            SwipeRow row = new SwipeRow(this);
+            if (idle) row.setOnSwipe(() -> confirmDelete(profile));
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(16), dp(12), dp(12), dp(12));
             row.setBackground(shape(CARD, 16));
@@ -306,6 +341,20 @@ public final class MainActivity extends Activity {
         return getPreferences(MODE_PRIVATE).getBoolean("routing_russia", true);
     }
 
+    private void showSettings() {
+        String routing = bypassRussia() ? "Россия напрямую" : "Всё через VPN";
+        new AlertDialog.Builder(this).setTitle("Настройки")
+                .setItems(new String[]{"Маршрутизация Xray · " + routing}, (dialog, which) -> {
+                    if (Session.state == Session.IDLE) {
+                        showRouting();
+                    } else {
+                        new AlertDialog.Builder(this).setTitle("Маршрутизация Xray")
+                                .setMessage("Чтобы изменить маршрутизацию, сначала отключите VPN.")
+                                .setPositiveButton("Понятно", null).show();
+                    }
+                }).setNegativeButton("Закрыть", null).show();
+    }
+
     private void showRouting() {
         String[] options = {"Российские IP-сети напрямую", "Всё через VPN"};
         new AlertDialog.Builder(this).setTitle("Маршрутизация Xray")
@@ -327,18 +376,24 @@ public final class MainActivity extends Activity {
             } else if (which == 1) {
                 rename(profile);
             } else {
-                new AlertDialog.Builder(this).setMessage("Удалить конфигурацию «" + profile.name + "»?")
-                        .setNegativeButton("Отмена", null)
-                        .setPositiveButton("Удалить", (d, w) -> {
-                            profiles.remove(profile);
-                            if (profile.id.equals(selectedId)) {
-                                selectedId = profiles.isEmpty() ? "" : profiles.get(0).id;
-                            }
-                            saveProfiles();
-                            render();
-                        }).show();
+                confirmDelete(profile);
             }
         }).show();
+    }
+
+    private void confirmDelete(Profile profile) {
+        if (Session.state != Session.IDLE) return;
+        new AlertDialog.Builder(this).setMessage("Удалить конфигурацию «" + profile.name + "»?")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Удалить", (dialog, which) -> {
+                    if (Session.state != Session.IDLE) return;
+                    profiles.remove(profile);
+                    if (profile.id.equals(selectedId)) {
+                        selectedId = profiles.isEmpty() ? "" : profiles.get(0).id;
+                    }
+                    saveProfiles();
+                    render();
+                }).show();
     }
 
     private void showProfile(Profile profile) {
@@ -381,10 +436,20 @@ public final class MainActivity extends Activity {
 
     private void showAddDialog() {
         new AlertDialog.Builder(this).setTitle("Добавить конфигурацию")
-                .setItems(new String[]{"Вставить текст", "Открыть файл"}, (dialog, which) -> {
-                    if (which == 0) pasteProfile();
-                    else startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), OPEN_PROFILE);
+                .setItems(new String[]{"Вставить ссылку или текст", "Сканировать QR-код", "Открыть файл"}, (dialog, which) -> {
+                    if (which == 0) {
+                        pasteProfile();
+                    } else if (which == 1) {
+                        IntentIntegrator scanner = new IntentIntegrator(this);
+                        scanner.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE);
+                        scanner.setPrompt("Наведите камеру на QR-код конфигурации");
+                        scanner.setBeepEnabled(false);
+                        scanner.setOrientationLocked(false);
+                        scanner.initiateScan();
+                    } else {
+                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), OPEN_PROFILE);
+                    }
                 }).setNegativeButton("Отмена", null).show();
     }
 
@@ -393,7 +458,7 @@ public final class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setMinLines(4);
-        input.setHint("VLESS-ссылка, Xray JSON или конфигурация AmneziaWG");
+        input.setHint("Ссылка VLESS, AmneziaWG или подписки, Xray JSON или конфигурация AmneziaWG");
         new AlertDialog.Builder(this).setTitle("Новая конфигурация").setView(input)
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Добавить", (dialog, which) -> addProfile(input.getText().toString()))
@@ -402,28 +467,132 @@ public final class MainActivity extends Activity {
 
     private void addProfile(String value) {
         String input = value.trim();
+        if (input.startsWith("https://") || input.startsWith("http://")) {
+            downloadSubscription(input);
+            return;
+        }
+        importProfiles(input);
+    }
+
+    private void downloadSubscription(String address) {
+        Toast.makeText(this, "Загружаем ссылку…", Toast.LENGTH_SHORT).show();
+        IMPORT_WORK.execute(() -> {
+            try {
+                URL url = new URL(address);
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+                connection.setInstanceFollowRedirects(true);
+                String result;
+                try {
+                    if (connection.getResponseCode() != 200) throw new java.io.IOException();
+                    try (InputStream stream = connection.getInputStream()) {
+                        result = readProfileText(stream);
+                    }
+                } finally {
+                    connection.disconnect();
+                }
+                String imported = result.trim();
+                if (!imported.startsWith("vless://") && !imported.startsWith("awg://")
+                        && !imported.startsWith("{") && !imported.startsWith("[Interface]")) {
+                    try {
+                        byte[] decoded = Base64.decode(imported, Base64.DEFAULT);
+                        if (decoded.length > MAX_SIZE) throw new IllegalArgumentException();
+                        imported = new String(decoded, StandardCharsets.UTF_8).trim();
+                    } catch (IllegalArgumentException error) {
+                        byte[] decoded = Base64.decode(imported, Base64.URL_SAFE | Base64.NO_WRAP);
+                        if (decoded.length > MAX_SIZE) throw new IllegalArgumentException();
+                        imported = new String(decoded, StandardCharsets.UTF_8).trim();
+                    }
+                }
+                String content = imported;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (Session.state == Session.IDLE) importProfiles(content);
+                    else Toast.makeText(this, "Отключите VPN, чтобы добавить конфигурацию", Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        Toast.makeText(this, "Не удалось загрузить ссылку", Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private String readProfileText(InputStream stream) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        for (int count; (count = stream.read(buffer)) != -1;) {
+            if (bytes.size() + count > MAX_SIZE) throw new IllegalArgumentException();
+            bytes.write(buffer, 0, count);
+        }
+        return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private void importProfiles(String value) {
+        String input = value.trim();
         if (input.isEmpty() || input.getBytes(StandardCharsets.UTF_8).length > MAX_SIZE) {
             Toast.makeText(this, "Укажите профиль размером до 256 КБ", Toast.LENGTH_LONG).show();
             return;
         }
-        try {
-            boolean isAwg = input.startsWith("[Interface]");
-            if (isAwg) Config.parse(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
-            else XrayProfile.config(input);
-            String name = isAwg ? "AmneziaWG" : "Xray";
+        String[] entries = input.startsWith("{") || input.startsWith("[Interface]")
+                ? new String[]{input} : input.split("\r?\n");
+        int added = 0;
+        int skipped = 0;
+        for (String entry : entries) {
+            try {
+                Profile profile = parseProfile(entry.trim());
+                boolean exists = false;
+                for (Profile saved : profiles) {
+                    if (saved.input.equals(profile.input)) { exists = true; break; }
+                }
+                if (exists) {
+                    skipped++;
+                } else {
+                    profiles.add(profile);
+                    selectedId = profile.id;
+                    added++;
+                }
+            } catch (Exception error) {
+                skipped++;
+            }
+        }
+        if (added > 0) {
+            saveProfiles();
+            render();
+            Toast.makeText(this, "Добавлено: " + added + (skipped > 0 ? ", пропущено: " + skipped : ""),
+                    Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this, "Нет новых поддерживаемых конфигураций", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private Profile parseProfile(String input) throws Exception {
+        String name = "Xray";
+        if (input.startsWith("awg://")) {
+            Uri uri = Uri.parse(input);
+            String encoded = uri.getQueryParameter("c");
+            if (encoded == null) throw new IllegalArgumentException();
+            byte[] decoded = Base64.decode(encoded, Base64.URL_SAFE | Base64.NO_WRAP);
+            if (decoded.length > MAX_SIZE) throw new IllegalArgumentException();
+            name = uri.getFragment() == null || uri.getFragment().trim().isEmpty()
+                    ? "AmneziaWG" : uri.getFragment().trim();
+            input = new String(decoded, StandardCharsets.UTF_8).trim();
+        }
+        boolean isAwg = input.startsWith("[Interface]");
+        if (isAwg) {
+            Config.parse(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
+            if ("Xray".equals(name)) name = "AmneziaWG";
+        } else {
+            XrayProfile.config(input);
             if (input.startsWith("vless://")) {
                 Uri uri = Uri.parse(input);
                 if (uri.getFragment() != null && !uri.getFragment().trim().isEmpty()) name = uri.getFragment().trim();
                 else if (uri.getHost() != null) name = uri.getHost();
             }
-            Profile profile = new Profile(UUID.randomUUID().toString(), name, input);
-            profiles.add(profile);
-            selectedId = profile.id;
-            saveProfiles();
-            render();
-        } catch (Exception error) {
-            Toast.makeText(this, "Не удалось прочитать конфигурацию", Toast.LENGTH_LONG).show();
         }
+        return new Profile(UUID.randomUUID().toString(), name, input);
     }
 
     private void toggle() {
@@ -433,16 +602,8 @@ public final class MainActivity extends Activity {
                 startService(new Intent(this, XrayService.class).setAction(XrayService.STOP));
             }
             case Session.AWG -> {
-                TunnelHealth.stop(this);
                 Session.report(Session.BUSY, "Отключение…");
-                WORK.execute(() -> {
-                    try {
-                        awg.setState(AWG, Tunnel.State.DOWN, null);
-                        Session.report(Session.IDLE, "Отключено");
-                    } catch (Exception error) {
-                        Session.report(Session.AWG, "Не удалось отключить AmneziaWG");
-                    }
-                });
+                startService(new Intent(this, AwgService.class).setAction(AwgService.STOP));
             }
             case Session.IDLE -> {
                 if (selected() == null) {
@@ -469,24 +630,21 @@ public final class MainActivity extends Activity {
                 Session.report(Session.IDLE, "Не удалось открыть профиль Xray.");
             }
         } else {
-            WORK.execute(() -> {
-                try {
-                    Config config = Config.parse(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
-                    if (awg == null) awg = new GoBackend(getApplicationContext(), new NoopTunnelActionHandler());
-                    if (awg.setState(AWG, Tunnel.State.UP, config) != Tunnel.State.UP) throw new IllegalStateException();
-                    boolean defaultRoute = config.getPeers().stream().anyMatch(peer ->
-                            peer.getAllowedIps().stream().anyMatch(ip -> ip.toString().equals("0.0.0.0/0")));
-                    Session.report(Session.AWG, "Проверяем подключение…");
-                    TunnelHealth.startAwg(getApplicationContext(), defaultRoute);
-                } catch (Exception | LinkageError error) {
-                    Session.report(Session.IDLE, "Не удалось запустить AmneziaWG. Проверьте профиль.");
-                }
-            });
+            try {
+                startForegroundService(new Intent(this, AwgService.class).putExtra("config", input));
+            } catch (Exception error) {
+                Session.report(Session.IDLE, "Не удалось запустить AmneziaWG.");
+            }
         }
     }
 
     @Override protected void onActivityResult(int request, int result, Intent intent) {
         super.onActivityResult(request, result, intent);
+        IntentResult scan = IntentIntegrator.parseActivityResult(request, result, intent);
+        if (scan != null) {
+            if (scan.getContents() != null && Session.state == Session.IDLE) addProfile(scan.getContents());
+            return;
+        }
         if (result != RESULT_OK) return;
         if (request == VPN_PERMISSION) {
             connect();
@@ -495,13 +653,7 @@ public final class MainActivity extends Activity {
         if (request != OPEN_PROFILE || intent == null || intent.getData() == null) return;
         try (InputStream stream = getContentResolver().openInputStream(intent.getData())) {
             if (stream == null) throw new IllegalArgumentException();
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            for (int count; (count = stream.read(buffer)) != -1;) {
-                if (bytes.size() + count > MAX_SIZE) throw new IllegalArgumentException();
-                bytes.write(buffer, 0, count);
-            }
-            addProfile(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+            addProfile(readProfileText(stream));
         } catch (Exception error) {
             Toast.makeText(this, "Не удалось прочитать файл профиля", Toast.LENGTH_LONG).show();
         }

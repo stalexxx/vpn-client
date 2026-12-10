@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.Context;
 import android.net.VpnService;
 import android.os.ParcelFileDescriptor;
 import engine.Engine;
@@ -33,18 +34,13 @@ public final class XrayService extends VpnService {
             return START_NOT_STICKY;
         }
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel("xray", "Xray VPN",
-                NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
-                PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, XrayService.class)
-                .setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
-        startForeground(1, new Notification.Builder(this, "xray")
-                .setSmallIcon(R.drawable.ic_vpn_status)
-                .setContentTitle("Xray VPN")
-                .setContentIntent(open)
-                .addAction(new Notification.Action.Builder(null, "Отключить", stop).build())
-                .setOngoing(true).build());
+        NotificationChannel channel = new NotificationChannel("vpn_status_xray", "Статус Xray VPN",
+                NotificationManager.IMPORTANCE_DEFAULT);
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+        startForeground(1, notification(this, "Проверяем подключение…"));
         String config = intent.getStringExtra("config");
         WORK.execute(() -> {
             closeTunnel();
@@ -81,6 +77,25 @@ public final class XrayService extends VpnService {
             }
         });
         return START_NOT_STICKY;
+    }
+
+    private static Notification notification(Context context, String message) {
+        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = PendingIntent.getService(context, 1, new Intent(context, XrayService.class)
+                .setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(context, "vpn_status_xray")
+                .setSmallIcon(R.drawable.ic_vpn_status).setContentTitle("VPN Client")
+                .setContentText(message).setContentIntent(open).setOnlyAlertOnce(true)
+                .addAction(new Notification.Action.Builder(null, "Отключить", stop).build())
+                .setOngoing(true).build();
+    }
+
+    static void updateNotification(Context context, String message) {
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        try {
+            manager.notify(1, notification(context, message));
+        } catch (SecurityException ignored) {}
     }
 
     private void closeTunnel() {
