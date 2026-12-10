@@ -1,6 +1,6 @@
 import { Clipboard, mount, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { currentWindow, Tray } from "nsh/desktop";
+import { currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
 import { Vpn } from "vpnclient/native";
 import trayConnected from "./tray-connected.svg";
 import trayDisconnected from "./tray-disconnected.svg";
@@ -20,9 +20,11 @@ function Button(props: { label: string; press: () => void }) {
 }
 function bytes(n: number) { return n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} ГБ` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} МБ` : n >= 1024 ? `${(n / 1024).toFixed(1)} КБ` : `${Math.round(n)} Б`; }
 function App() {
-  const window = currentWindow();
-  window?.set({ titleBar: { style: "hidden", height: 48 }, minSize: { width: 720, height: 600 } });
-  window?.setBounds({ size: { width: 840, height: 780 } });
+  if (desktopAvailable) {
+    const window = currentWindow();
+    window.set({ titleBar: { style: "hidden", height: 48 }, minSize: { width: 720, height: 600 } });
+    window.setBounds({ size: { width: 840, height: 780 } });
+  }
   const profiles = signal<Profile[]>([]);
   const selected = signal("");
   const page = signal<Page>("profiles");
@@ -77,7 +79,7 @@ function App() {
       if (connected) void refreshIp();
       else { ipGeneration++; exitIp.set(""); }
     }
-    Tray.set({ icon: value === "Подключено" ? trayConnected : trayDisconnected, tooltip: `VPN: ${value}` });
+    if (desktopAvailable) Tray.set({ icon: value === "Подключено" ? trayConnected : trayDisconnected, tooltip: `VPN: ${value}` });
     if (value !== "Подключено") { previous = null; traffic.set(null); history.set({ vpn: [], direct: [] }); return; }
     const now: Counters | null = JSON.parse(await Vpn.stats());
     if (!now || !now.vpn || !now.direct) { previous = null; traffic.set(null); history.set({ vpn: [], direct: [] }); return; }

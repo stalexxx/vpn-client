@@ -1,4 +1,5 @@
 target/
+.nsh/
 .DS_Store
 dist/
 __pycache__/

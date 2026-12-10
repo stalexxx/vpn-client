@@ -1,9 +1,12 @@
 use nsh_core::prelude::*;
 
 #[path = "../../admin-topcoat/src/ssh.rs"]
+#[cfg(not(target_arch = "wasm32"))]
 mod ssh;
+#[cfg(not(target_arch = "wasm32"))]
 mod panel_install;
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn background(work: impl FnOnce() -> Result<serde_json::Value, String> + Send + 'static) -> String {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || { let _ = sender.send(work()); });
@@ -14,13 +17,81 @@ async fn background(work: impl FnOnce() -> Result<serde_json::Value, String> + S
     }
 }
 
-#[native_module("vpnadmin/native")]
-fn native(registry: &mut Registry) { registry.module::<Admin>(); }
-
 #[module]
 /// Native API exposed to the standalone admin application.
 pub struct Admin;
 
+#[cfg(target_arch = "wasm32")]
+fn web_unavailable() -> String {
+    serde_json::json!({"error": "Web-админка требует подключённый локальный API admin-topcoat"}).to_string()
+}
+
+// The browser cannot access SSH keys, local files, or the VPN core directly.
+// Keep the native module's shape so the static UI can be packaged; the local
+// admin-topcoat API can replace these responses when the web bridge is wired.
+#[cfg(target_arch = "wasm32")]
+#[module]
+impl Admin {
+    pub async fn servers() -> String { web_unavailable() }
+    pub async fn save_host(_name: String, _target: String) -> String { web_unavailable() }
+    pub async fn add_key(_target: String, _password: String, _key: String) -> String { web_unavailable() }
+    pub async fn check_ssh(_target: String, _key: String) -> String { web_unavailable() }
+    pub async fn install_awg(_name: String, _target: String, _key: String) -> String { web_unavailable() }
+    pub fn install_log() -> String { String::new() }
+    pub async fn awg_clients(_id: String) -> String { web_unavailable() }
+    pub async fn awg_add_client(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn install_panel(_target: String, _key: String, _password: String, _install_key: bool) -> String { web_unavailable() }
+    pub fn panel_progress() -> String { "{\"running\":false}".into() }
+    pub async fn save_installed_panel(_name: String, _target: String) -> String { web_unavailable() }
+    pub async fn panel_data(_id: String) -> String { web_unavailable() }
+    pub async fn panel_add_client(_id: String, _inbound: u64, _email: String) -> String { web_unavailable() }
+    pub async fn panel_share_link(_id: String, _inbound: u64, _email: String) -> String { web_unavailable() }
+    pub fn inbound_templates() -> String { "[]".into() }
+    pub async fn create_inbound(_id: String, _template: String, _remark: String, _port: u32, _server_name: String, _path: String) -> String { web_unavailable() }
+    pub async fn awg_client_config(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn awg_status(_id: String) -> String { web_unavailable() }
+    pub async fn panel_pin(_id: String, _inbound: u64, _email: String, _pinned: bool) -> String { web_unavailable() }
+    pub async fn awg_pin(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn delete_panel_client(_id: String, _email: String) -> String { web_unavailable() }
+    pub async fn delete_awg_client(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn ssh_keys() -> String { web_unavailable() }
+    pub async fn set_host_key(_id: String, _key: String) -> String { web_unavailable() }
+    pub async fn warp_status(_id: String) -> String { web_unavailable() }
+    pub async fn set_warp(_id: String, _enabled: bool) -> String { web_unavailable() }
+    pub async fn update_host(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn delete_inbound(_id: String, _inbound: u64) -> String { web_unavailable() }
+    pub async fn delete_host(_id: String) -> String { web_unavailable() }
+    pub async fn uninstall_awg(_id: String) -> String { web_unavailable() }
+    pub async fn add_existing_panel(_host_id: String, _url: String, _token: String) -> String { web_unavailable() }
+    pub async fn imported_profiles() -> String { web_unavailable() }
+    pub async fn import_profiles(_text: String) -> String { web_unavailable() }
+    pub async fn rename_profile(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn delete_profile(_id: String) -> String { web_unavailable() }
+    pub async fn update_panel(_id: String, _url: String, _token: String) -> String { web_unavailable() }
+    pub async fn groups() -> String { web_unavailable() }
+    pub async fn create_group(_name: String) -> String { web_unavailable() }
+    pub async fn rename_group(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn delete_group(_id: String) -> String { web_unavailable() }
+    pub async fn move_profile(_member: String, _group: String) -> String { web_unavailable() }
+    pub async fn connectable_profiles() -> String { web_unavailable() }
+    pub fn probe_results() -> String { "{}".into() }
+    pub fn probe_now() {}
+    pub async fn check_ssh_password(_target: String, _password: String, _key: String) -> String { web_unavailable() }
+    pub async fn exit_ip() -> String { web_unavailable() }
+    pub async fn delete_panel(_id: String) -> String { web_unavailable() }
+    pub async fn rename_panel(_id: String, _name: String) -> String { web_unavailable() }
+    pub async fn qr_matrix(text: String) -> String {
+        match qrcode::QrCode::new(text.as_bytes()) {
+            Ok(qr) => serde_json::json!({"size": qr.width(), "dark": qr.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect::<Vec<_>>() }).to_string(),
+            Err(error) => serde_json::json!({"error": error.to_string()}).to_string(),
+        }
+    }
+}
+
+#[native_module("vpnadmin/native")]
+fn native(registry: &mut Registry) { registry.module::<Admin>(); }
+
+#[cfg(not(target_arch = "wasm32"))]
 #[module]
 impl Admin {
     fn probes() -> &'static vpn_core::probe::ProbeHandle {

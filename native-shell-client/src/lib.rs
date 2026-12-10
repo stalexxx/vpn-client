@@ -1,15 +1,16 @@
 use nsh_core::prelude::*;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 mod control;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::sync::{Arc, OnceLock};
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn control_state() -> &'static Arc<control::State> {
     static STATE: OnceLock<Arc<control::State>> = OnceLock::new();
     STATE.get_or_init(|| Arc::new(control::State::default()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn background(work: impl FnOnce() -> String + Send + 'static) -> String {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     if let Err(error) = std::thread::Builder::new()
@@ -30,6 +31,7 @@ fn native(registry: &mut Registry) {
     registry.module::<Vpn>();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn probes() -> &'static vpn_core::probe::ProbeHandle {
     static PROBES: std::sync::OnceLock<vpn_core::probe::ProbeHandle> = std::sync::OnceLock::new();
     PROBES.get_or_init(vpn_core::probe::start)
@@ -39,6 +41,7 @@ fn probes() -> &'static vpn_core::probe::ProbeHandle {
 #[module]
 pub struct Vpn;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[module]
 impl Vpn {
     /// Application version and the build timestamp.
@@ -296,4 +299,53 @@ impl Vpn {
             "Запуск админки из клиента пока поддерживается на macOS.".into()
         }
     }
+}
+
+// A browser cannot inspect or control the host machine's VPN. Keep the same
+// module surface so the shared UI can render and explain which actions require
+// the installed native client.
+#[cfg(target_arch = "wasm32")]
+#[module]
+impl Vpn {
+    /// Browser build version.
+    pub fn build_version() -> String {
+        let manifest: serde_json::Value = serde_json::from_str(include_str!("../nsh.json")).unwrap_or_default();
+        format!("v{} · Web", manifest["version"].as_str().unwrap_or("unknown"))
+    }
+    /// Reachability probes are unavailable in a browser.
+    pub fn start_probes() {}
+    /// Reachability probes are unavailable in a browser.
+    pub fn probe_now() {}
+    /// Return an empty set of probe results.
+    pub fn probe_results() -> String { "{}".into() }
+    /// VPN exit IP lookup is unavailable in a browser.
+    pub async fn exit_ip() -> String { "Недоступно в браузере".into() }
+    /// The local control socket is available only in the native client.
+    pub async fn start_control() -> String { "MCP доступен только в установленном клиенте".into() }
+    /// Profile selection is unavailable in a browser.
+    pub fn select_profile(_profile: String) -> String { String::new() }
+    /// Return an empty profile list for the browser UI.
+    pub async fn profiles() -> String { "{\"profiles\":[]}".into() }
+    /// Report the browser build as disconnected.
+    pub async fn status() -> String { "Отключено".into() }
+    /// VPN connections require the installed native client.
+    pub async fn connect(_profile: String) -> String { "Подключение VPN доступно только в установленном клиенте".into() }
+    /// VPN connections require the installed native client.
+    pub async fn disconnect() -> String { "Управление VPN доступно только в установленном клиенте".into() }
+    /// Profile imports require the installed native client.
+    pub async fn import(_text: String) -> String { "Импорт доступен только в установленном клиенте".into() }
+    /// Profile management requires the installed native client.
+    pub async fn delete_profile(_id: String) -> String { "Управление профилями доступно только в установленном клиенте".into() }
+    /// Return an empty subscription list for the browser UI.
+    pub async fn subscriptions() -> String { "{\"subscriptions\":[]}".into() }
+    /// Subscription management requires the installed native client.
+    pub async fn subscription_action(_action: String, _id: String, _item: String) -> String { "Управление подписками доступно только в установленном клиенте".into() }
+    /// Return empty browser settings.
+    pub async fn settings() -> String { "{\"bypass\":{\"entries\":[],\"bittorrent\":false},\"log\":null}".into() }
+    /// Settings are stored by the installed native client.
+    pub async fn save_settings(_settings: String, _log: String) -> String { "Настройки сохраняются в установленном клиенте".into() }
+    /// Traffic counters are unavailable in a browser.
+    pub async fn stats() -> String { "null".into() }
+    /// Admin app launching is available only from the native client.
+    pub fn open_admin() -> String { "Запуск админки доступен только из установленного клиента".into() }
 }
