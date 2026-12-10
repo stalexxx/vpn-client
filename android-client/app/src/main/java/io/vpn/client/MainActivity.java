@@ -72,8 +72,9 @@ public final class MainActivity extends Activity {
         @Override public void onReceive(Context context, Intent intent) {
             int state = intent.getIntExtra("state", Session.IDLE);
             int health = intent.getIntExtra("health", Session.CHECKING);
-            String message = intent.getStringExtra("status");
-            if (message == null) return;
+            int statusRes = intent.getIntExtra("statusRes", 0);
+            String[] statusArgs = intent.getStringArrayExtra("statusArgs");
+            if (statusRes == 0) return;
             if (Session.switching || Session.desiredEngine == Session.XRAY) return;
             if (Session.desiredEngine == Session.IDLE) {
                 if (state == Session.AWG && Session.state == Session.IDLE
@@ -86,11 +87,15 @@ public final class MainActivity extends Activity {
             awaitingAwgState = false;
             if (state == Session.IDLE) Session.desiredEngine = Session.IDLE;
             Session.health = health;
-            Session.report(state, message);
+            Session.report(state, statusRes, statusArgs);
             Session.health = health;
             render();
         }
     };
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Locales.wrap(base));
+    }
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -119,7 +124,7 @@ public final class MainActivity extends Activity {
         settings.setPadding(dp(10), dp(10), dp(10), dp(10));
         settings.setScaleType(ImageView.ScaleType.FIT_CENTER);
         settings.setBackground(shape(CARD, 14));
-        settings.setContentDescription("Настройки");
+        settings.setContentDescription(getString(R.string.settings_open));
         settings.setOnClickListener(v -> showSettings());
         header.addView(settings, new LinearLayout.LayoutParams(dp(44), dp(44)));
         TextView brand = label("VPN", 25, TEXT, true);
@@ -128,7 +133,7 @@ public final class MainActivity extends Activity {
         brandParams.leftMargin = dp(12);
         header.addView(brand, brandParams);
         add = new Button(this);
-        add.setText("+ ДОБАВИТЬ");
+        add.setText(R.string.add_profile);
         add.setTextSize(12);
         add.setTextColor(ACCENT);
         add.setAllCaps(false);
@@ -168,7 +173,7 @@ public final class MainActivity extends Activity {
         selectedParams.topMargin = dp(3);
         hero.addView(selectedLabel, selectedParams);
 
-        TextView heading = label("Конфигурации", 19, TEXT, true);
+        TextView heading = label(getString(R.string.configurations_heading), 19, TEXT, true);
         LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2);
         headingParams.bottomMargin = dp(12);
         root.addView(heading, headingParams);
@@ -200,7 +205,7 @@ public final class MainActivity extends Activity {
         }
         if (input != null) {
             if (Session.state == Session.IDLE) addProfile(input);
-            else Toast.makeText(this, "Отключите VPN, чтобы добавить конфигурацию", Toast.LENGTH_LONG).show();
+            else Toast.makeText(this, R.string.add_blocked, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -237,7 +242,7 @@ public final class MainActivity extends Activity {
                 profiles.add(profile);
             }
         } catch (Exception error) {
-            Toast.makeText(this, "Не удалось прочитать сохранённые конфигурации", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.profiles_load_failed, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -249,7 +254,7 @@ public final class MainActivity extends Activity {
                         .put("input", profile.input).put("source", profile.source).put("sourceKey", profile.sourceKey));
             }
         } catch (Exception error) {
-            Toast.makeText(this, "Не удалось сохранить конфигурации", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.profiles_save_failed, Toast.LENGTH_LONG).show();
             return;
         }
         getPreferences(MODE_PRIVATE).edit().putString("profiles", array.toString())
@@ -297,7 +302,7 @@ public final class MainActivity extends Activity {
         boolean connected = state == Session.XRAY || state == Session.AWG;
         boolean idle = state == Session.IDLE;
         Profile current = selected();
-        status.setText(Session.status);
+        status.setText(Session.statusText(this));
         boolean verified = connected && Session.health == Session.HEALTHY;
         status.setTextColor(verified ? ACCENT : Session.health == Session.FAILED && connected
                 ? Color.rgb(255, 166, 146) : MUTED);
@@ -305,18 +310,18 @@ public final class MainActivity extends Activity {
         icon.setTint(verified ? BG : ACCENT);
         toggle.setImageDrawable(icon);
         toggle.setBackground(shape(verified ? ACCENT : CARD, 100));
-        toggle.setContentDescription(connected ? "Отключить VPN" : "Подключить VPN");
+        toggle.setContentDescription(getString(connected ? R.string.toggle_disconnect : R.string.toggle_connect));
         toggle.setEnabled(state != Session.BUSY);
-        actionLabel.setText(connected
-                ? Session.health == Session.HEALTHY ? "Подключено"
-                    : Session.health == Session.CHECKING ? "Проверка…" : "Не проверено"
-                : state == Session.BUSY ? "Подождите…" : "Подключить");
-        selectedLabel.setText(current == null ? "Выберите конфигурацию" : current.name);
+        actionLabel.setText(getString(connected
+                ? Session.health == Session.HEALTHY ? R.string.status_connected
+                    : Session.health == Session.CHECKING ? R.string.status_checking : R.string.status_unverified
+                : state == Session.BUSY ? R.string.status_wait : R.string.action_connect));
+        selectedLabel.setText(current == null ? getString(R.string.select_profile) : current.name);
         add.setEnabled(idle);
         add.setAlpha(idle ? 1f : 0.45f);
         list.removeAllViews();
         if (profiles.isEmpty()) {
-            TextView empty = label("Добавьте ссылку или файл конфигурации", 14, MUTED, false);
+            TextView empty = label(getString(R.string.empty_profiles), 14, MUTED, false);
             empty.setPadding(dp(16), dp(20), dp(16), dp(20));
             empty.setBackground(shape(CARD, 16));
             list.addView(empty);
@@ -341,13 +346,16 @@ public final class MainActivity extends Activity {
         String key = "collapsed_group_" + UUID.nameUUIDFromBytes(source.getBytes(StandardCharsets.UTF_8));
         boolean collapsed = getPreferences(MODE_PRIVATE).getBoolean(key, false);
         String title;
-        if (source.isEmpty()) title = "Мои конфигурации";
+        if (source.isEmpty()) title = getString(R.string.group_local);
         else {
             String host = Uri.parse(source).getHost();
             JSONArray saved = subscriptions();
             int index = 0;
             for (int i = 0; i < saved.length(); i++) if (source.equals(saved.optString(i))) { index = i + 1; break; }
-            title = "Подписка · " + (host == null ? "сервер" : host) + (index > 0 ? " · " + index : "");
+            String name = host == null ? getString(R.string.server_unknown) : host;
+            title = index > 0
+                    ? getResources().getQuantityString(R.plurals.subscription_group, index, name, index)
+                    : getString(R.string.subscription_group_plain, name);
         }
         boolean containsSelected = false;
         for (Profile profile : group) if (profile.id.equals(selectedId)) containsSelected = true;
@@ -358,7 +366,7 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(12), 0, dp(12), 0);
         header.setBackground(shape(Color.rgb(17, 28, 35), 12));
-        header.setContentDescription((collapsed ? "Развернуть группу " : "Свернуть группу ") + title);
+        header.setContentDescription(getString(collapsed ? R.string.group_expand : R.string.group_collapse, title));
         header.setOnClickListener(v -> {
             getPreferences(MODE_PRIVATE).edit().putBoolean(key, !collapsed).apply();
             render();
@@ -379,7 +387,10 @@ public final class MainActivity extends Activity {
             TextView name = label(profile.name, 16, TEXT, true);
             name.setSingleLine(true);
             details.addView(name);
-            TextView protocol = label((profile.isAwg() ? "AmneziaWG" : "Xray") + (profile.source.isEmpty() ? "" : " · подписка"), 13, MUTED, false);
+            TextView protocol = label(getString(profile.isAwg()
+                    ? (profile.source.isEmpty() ? R.string.protocol_awg : R.string.protocol_awg_subscription)
+                    : (profile.source.isEmpty() ? R.string.protocol_xray : R.string.protocol_xray_subscription)),
+                    13, MUTED, false);
             details.addView(protocol);
             row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
             TextView marker = label(active ? "✓" : "○", 21, active ? ACCENT : MUTED, false);
@@ -398,7 +409,7 @@ public final class MainActivity extends Activity {
             });
             TextView menu = label("⋮", 26, MUTED, false);
             menu.setGravity(Gravity.CENTER);
-            menu.setContentDescription("Действия с конфигурацией " + profile.name);
+            menu.setContentDescription(getString(R.string.profile_actions, profile.name));
             menu.setOnClickListener(v -> profileMenu(profile));
             row.addView(menu, new LinearLayout.LayoutParams(dp(44), dp(44)));
             row.setOnLongClickListener(v -> {
@@ -416,21 +427,44 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        String routing = bypassRussia() ? "Россия напрямую" : "Всё через VPN";
-        new AlertDialog.Builder(this).setTitle("Настройки")
-                .setItems(new String[]{"Маршрутизация Xray · " + routing, "Подписки", "Плитка быстрых настроек"}, (dialog, which) -> {
-                    if (which == 2) {
+        String routing = getString(bypassRussia() ? R.string.routing_direct : R.string.routing_all);
+        new AlertDialog.Builder(this).setTitle(R.string.settings_title)
+                .setItems(new String[]{
+                        getString(R.string.settings_language, getString(Locales.label(Locales.get(this)))),
+                        getString(R.string.settings_routing, routing),
+                        getString(R.string.settings_subscriptions),
+                        getString(R.string.settings_tile)}, (dialog, which) -> {
+                    if (which == 3) {
                         addQuickTile();
-                    } else if (which == 1) {
+                    } else if (which == 2) {
                         showSubscriptions();
+                    } else if (which == 0) {
+                        showLanguage();
                     } else if (Session.state == Session.IDLE) {
                         showRouting();
                     } else {
-                        new AlertDialog.Builder(this).setTitle("Маршрутизация Xray")
-                                .setMessage("Чтобы изменить маршрутизацию, сначала отключите VPN.")
-                                .setPositiveButton("Понятно", null).show();
+                        new AlertDialog.Builder(this).setTitle(R.string.routing_title)
+                                .setMessage(R.string.routing_locked)
+                                .setPositiveButton(R.string.got_it, null).show();
                     }
-                }).setNegativeButton("Закрыть", null).show();
+                }).setNegativeButton(R.string.close, null).show();
+    }
+
+    private void showLanguage() {
+        String current = Locales.get(this);
+        int checked = Locales.RUSSIAN.equals(current) ? 1 : Locales.SYSTEM.equals(current) ? 2 : 0;
+        new AlertDialog.Builder(this).setTitle(R.string.language_title)
+                .setSingleChoiceItems(new String[]{getString(R.string.language_en),
+                        getString(R.string.language_ru), getString(R.string.language_system)}, checked,
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            String code = which == 1 ? Locales.RUSSIAN
+                                    : which == 2 ? Locales.SYSTEM : Locales.ENGLISH;
+                            if (code.equals(Locales.get(this))) return;
+                            Locales.persist(this, code);
+                            recreate();
+                        })
+                .setNegativeButton(R.string.cancel, null).show();
     }
 
     private void addQuickTile() {
@@ -441,29 +475,29 @@ public final class MainActivity extends Activity {
                     getMainExecutor(), result -> {
                         if (result != android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
                                 && result != android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
-                            Toast.makeText(this, "Добавьте VPN через изменение быстрых настроек Android", Toast.LENGTH_LONG).show();
+                            Toast.makeText(this, R.string.tile_add_failed, Toast.LENGTH_LONG).show();
                         }
                     });
         } else {
-            Toast.makeText(this, "Откройте изменение быстрых настроек Android и добавьте плитку VPN", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.tile_add_manual, Toast.LENGTH_LONG).show();
         }
     }
 
     private void showRouting() {
-        String[] options = {"Российские IP-сети напрямую", "Всё через VPN"};
-        new AlertDialog.Builder(this).setTitle("Маршрутизация Xray")
+        String[] options = {getString(R.string.routing_direct_option), getString(R.string.routing_all)};
+        new AlertDialog.Builder(this).setTitle(R.string.routing_title)
                 .setSingleChoiceItems(options, bypassRussia() ? 0 : 1, (dialog, which) -> {
                     getPreferences(MODE_PRIVATE).edit().putBoolean("routing_russia", which == 0).apply();
                     dialog.dismiss();
                     render();
                 })
-                .setNegativeButton("Отмена", null).show();
+                .setNegativeButton(R.string.cancel, null).show();
     }
 
     private void profileMenu(Profile profile) {
         boolean idle = Session.state == Session.IDLE;
-        String[] actions = idle ? new String[]{"Посмотреть", "Переименовать", "Удалить"}
-                : new String[]{"Посмотреть"};
+        String[] actions = idle ? new String[]{getString(R.string.view), getString(R.string.rename), getString(R.string.delete)}
+                : new String[]{getString(R.string.view)};
         new AlertDialog.Builder(this).setTitle(profile.name).setItems(actions, (dialog, which) -> {
             if (which == 0) {
                 showProfile(profile);
@@ -477,9 +511,9 @@ public final class MainActivity extends Activity {
 
     private void confirmDelete(Profile profile) {
         if (Session.state != Session.IDLE) return;
-        new AlertDialog.Builder(this).setMessage("Удалить конфигурацию «" + profile.name + "»?")
-                .setNegativeButton("Отмена", null)
-                .setPositiveButton("Удалить", (dialog, which) -> {
+        new AlertDialog.Builder(this).setMessage(getString(R.string.delete_profile, profile.name))
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.delete, (dialog, which) -> {
                     if (Session.state != Session.IDLE) return;
                     profiles.remove(profile);
                     if (profile.id.equals(selectedId)) {
@@ -499,10 +533,10 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
         new AlertDialog.Builder(this).setTitle(profile.name).setView(scroll)
-                .setNegativeButton("Закрыть", null)
-                .setPositiveButton("Копировать", (dialog, which) -> {
+                .setNegativeButton(R.string.close, null)
+                .setPositiveButton(R.string.copy, (dialog, which) -> {
                     ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    ClipData data = ClipData.newPlainText("VPN конфигурация", profile.input);
+                    ClipData data = ClipData.newPlainText(getString(R.string.clip_label), profile.input);
                     if (android.os.Build.VERSION.SDK_INT >= 33) {
                         android.os.PersistableBundle extras = new android.os.PersistableBundle();
                         extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
@@ -516,9 +550,9 @@ public final class MainActivity extends Activity {
         EditText name = new EditText(this);
         name.setSingleLine(true);
         name.setText(profile.name);
-        new AlertDialog.Builder(this).setTitle("Название конфигурации").setView(name)
-                .setNegativeButton("Отмена", null)
-                .setPositiveButton("Сохранить", (dialog, which) -> {
+        new AlertDialog.Builder(this).setTitle(R.string.rename_title).setView(name)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.save, (dialog, which) -> {
                     String value = name.getText().toString().trim();
                     if (!value.isEmpty()) {
                         profile.name = value;
@@ -529,14 +563,15 @@ public final class MainActivity extends Activity {
     }
 
     private void showAddDialog() {
-        new AlertDialog.Builder(this).setTitle("Добавить конфигурацию")
-                .setItems(new String[]{"Вставить ссылку или текст", "Сканировать QR-код", "Открыть файл", "Добавить подписку"}, (dialog, which) -> {
+        new AlertDialog.Builder(this).setTitle(R.string.add_title)
+                .setItems(new String[]{getString(R.string.add_paste), getString(R.string.add_scan),
+                        getString(R.string.add_file), getString(R.string.add_subscription)}, (dialog, which) -> {
                     if (which == 0) {
                         pasteProfile();
                     } else if (which == 1) {
                         IntentIntegrator scanner = new IntentIntegrator(this);
                         scanner.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE);
-                        scanner.setPrompt("Наведите камеру на QR-код конфигурации");
+                        scanner.setPrompt(getString(R.string.scan_prompt));
                         scanner.setBeepEnabled(false);
                         scanner.setOrientationLocked(false);
                         scanner.initiateScan();
@@ -546,7 +581,7 @@ public final class MainActivity extends Activity {
                     } else {
                         pasteSubscription();
                     }
-                }).setNegativeButton("Отмена", null).show();
+                }).setNegativeButton(R.string.cancel, null).show();
     }
 
     private void pasteProfile() {
@@ -554,10 +589,10 @@ public final class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setMinLines(4);
-        input.setHint("Ссылка VLESS, AmneziaWG или подписки, Xray JSON или конфигурация AmneziaWG");
-        new AlertDialog.Builder(this).setTitle("Новая конфигурация").setView(input)
-                .setNegativeButton("Отмена", null)
-                .setPositiveButton("Добавить", (dialog, which) -> addProfile(input.getText().toString()))
+        input.setHint(R.string.profile_hint);
+        new AlertDialog.Builder(this).setTitle(R.string.new_profile_title).setView(input)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.add, (dialog, which) -> addProfile(input.getText().toString()))
                 .show();
     }
 
@@ -574,12 +609,12 @@ public final class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setHint("https://example.com/subscription");
-        new AlertDialog.Builder(this).setTitle("Добавить подписку").setView(input)
-                .setNegativeButton("Отмена", null).setPositiveButton("Добавить", (dialog, which) -> {
+        input.setHint(R.string.subscription_hint);
+        new AlertDialog.Builder(this).setTitle(R.string.add_subscription).setView(input)
+                .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.add, (dialog, which) -> {
                     String address = input.getText().toString().trim();
                     if (address.startsWith("https://") || address.startsWith("http://")) downloadSubscription(address);
-                    else Toast.makeText(this, "Укажите ссылку HTTP или HTTPS", Toast.LENGTH_LONG).show();
+                    else Toast.makeText(this, R.string.invalid_subscription_url, Toast.LENGTH_LONG).show();
                 }).show();
     }
 
@@ -591,24 +626,26 @@ public final class MainActivity extends Activity {
     private void showSubscriptions() {
         JSONArray saved = subscriptions();
         if (saved.length() == 0) {
-            new AlertDialog.Builder(this).setTitle("Подписки").setMessage("Подписок пока нет")
-                    .setPositiveButton("Добавить", (d, w) -> pasteSubscription()).setNegativeButton("Закрыть", null).show();
+            new AlertDialog.Builder(this).setTitle(R.string.subscriptions_title).setMessage(R.string.subscriptions_empty)
+                    .setPositiveButton(R.string.add, (d, w) -> pasteSubscription())
+                    .setNegativeButton(R.string.close, null).show();
             return;
         }
         String[] names = new String[saved.length()];
         for (int i = 0; i < saved.length(); i++) {
             Uri uri = Uri.parse(saved.optString(i));
-            names[i] = (uri.getHost() == null ? "Подписка" : uri.getHost()) + " · " + (i + 1);
+            String name = uri.getHost() == null ? getString(R.string.subscription_unnamed) : uri.getHost();
+            names[i] = getResources().getQuantityString(R.plurals.subscription_entry, i + 1, name, i + 1);
         }
-        new AlertDialog.Builder(this).setTitle("Подписки").setItems(names, (d, which) -> {
+        new AlertDialog.Builder(this).setTitle(R.string.subscriptions_title).setItems(names, (d, which) -> {
             String address = saved.optString(which);
             new AlertDialog.Builder(this).setTitle(names[which])
-                    .setItems(new String[]{"Обновить", "Удалить подписку"}, (dialog, action) -> {
+                    .setItems(new String[]{getString(R.string.refresh), getString(R.string.delete_subscription)}, (dialog, action) -> {
                         if (Session.state != Session.IDLE) {
-                            Toast.makeText(this, "Отключите VPN для изменения подписки", Toast.LENGTH_LONG).show();
+                            Toast.makeText(this, R.string.subscription_locked, Toast.LENGTH_LONG).show();
                         } else if (action == 0) downloadSubscription(address);
-                        else new AlertDialog.Builder(this).setMessage("Удалить подписку и её конфигурации?")
-                                .setNegativeButton("Отмена", null).setPositiveButton("Удалить", (x, y) -> {
+                        else new AlertDialog.Builder(this).setMessage(R.string.delete_subscription_message)
+                                .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.delete, (x, y) -> {
                                     if (Session.state != Session.IDLE) return;
                                     profiles.removeIf(profile -> address.equals(profile.source));
                                     JSONArray remaining = new JSONArray();
@@ -618,8 +655,9 @@ public final class MainActivity extends Activity {
                                     if (selected() == null) selectedId = profiles.isEmpty() ? "" : profiles.get(0).id;
                                     saveProfiles(); render();
                                 }).show();
-                    }).setNegativeButton("Отмена", null).show();
-        }).setPositiveButton("Добавить", (d, w) -> pasteSubscription()).setNegativeButton("Закрыть", null).show();
+                    }).setNegativeButton(R.string.cancel, null).show();
+        }).setPositiveButton(R.string.add, (d, w) -> pasteSubscription())
+                .setNegativeButton(R.string.close, null).show();
     }
 
     private void applySubscription(String address, String content) {
@@ -663,9 +701,10 @@ public final class MainActivity extends Activity {
             if (!found) saved.put(address);
             getPreferences(MODE_PRIVATE).edit().putString("subscriptions", saved.toString()).apply();
             saveProfiles(); render();
-            Toast.makeText(this, "Подписка обновлена: " + incoming.size(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getResources().getQuantityString(
+                    R.plurals.subscription_updated, incoming.size(), incoming.size()), Toast.LENGTH_LONG).show();
         } catch (Exception error) {
-            Toast.makeText(this, "Подписка содержит неверные или неподдерживаемые конфигурации", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.subscription_invalid, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -676,7 +715,7 @@ public final class MainActivity extends Activity {
     }
 
     private void downloadSubscription(String address) {
-        Toast.makeText(this, "Загружаем ссылку…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, R.string.loading_link, Toast.LENGTH_SHORT).show();
         IMPORT_WORK.execute(() -> {
             try {
                 URL url = new URL(address);
@@ -710,12 +749,12 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (Session.state == Session.IDLE) applySubscription(address, content);
-                    else Toast.makeText(this, "Отключите VPN, чтобы добавить конфигурацию", Toast.LENGTH_LONG).show();
+                    else Toast.makeText(this, R.string.add_blocked, Toast.LENGTH_LONG).show();
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed())
-                        Toast.makeText(this, "Не удалось загрузить ссылку", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, R.string.load_failed, Toast.LENGTH_LONG).show();
                 });
             }
         });
@@ -734,7 +773,7 @@ public final class MainActivity extends Activity {
     private void importProfiles(String value) {
         String input = value.trim();
         if (input.isEmpty() || input.getBytes(StandardCharsets.UTF_8).length > MAX_SIZE) {
-            Toast.makeText(this, "Укажите профиль размером до 256 КБ", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.profile_too_large, Toast.LENGTH_LONG).show();
             return;
         }
         String[] entries = input.startsWith("{") || input.startsWith("[Interface]")
@@ -762,10 +801,12 @@ public final class MainActivity extends Activity {
         if (added > 0) {
             saveProfiles();
             render();
-            Toast.makeText(this, "Добавлено: " + added + (skipped > 0 ? ", пропущено: " + skipped : ""),
+            Toast.makeText(this, skipped > 0
+                    ? getResources().getQuantityString(R.plurals.profiles_imported_skipped, added, added, skipped)
+                    : getResources().getQuantityString(R.plurals.profiles_imported, added, added),
                     Toast.LENGTH_LONG).show();
         } else {
-            Toast.makeText(this, "Нет новых поддерживаемых конфигураций", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.profiles_none_new, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -806,7 +847,7 @@ public final class MainActivity extends Activity {
             String oldConfig = old.isAwg() ? old.input : XrayProfile.config(old.input, bypassRussia());
             ProfileSwitcher.start(this, next.id, nextConfig, target, oldConfig, previous);
         } catch (Exception error) {
-            Toast.makeText(this, "Не удалось открыть конфигурацию", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.open_failed, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -814,12 +855,12 @@ public final class MainActivity extends Activity {
         switch (Session.state) {
             case Session.XRAY -> {
                 Session.desiredEngine = Session.IDLE;
-                Session.report(Session.BUSY, "Отключение…");
+                Session.report(Session.BUSY, R.string.status_disconnecting);
                 startService(new Intent(this, XrayService.class).setAction(XrayService.STOP));
             }
             case Session.AWG -> {
                 Session.desiredEngine = Session.IDLE;
-                Session.report(Session.BUSY, "Отключение…");
+                Session.report(Session.BUSY, R.string.status_disconnecting);
                 startService(new Intent(this, AwgService.class).setAction(AwgService.STOP));
             }
             case Session.IDLE -> {
@@ -839,21 +880,21 @@ public final class MainActivity extends Activity {
         if (profile == null) return;
         String input = profile.input;
         Session.desiredEngine = profile.isAwg() ? Session.AWG : Session.XRAY;
-        Session.report(Session.BUSY, "Запуск VPN…");
+        Session.report(Session.BUSY, R.string.status_starting);
         if (!profile.isAwg()) {
             try {
                 startForegroundService(new Intent(this, XrayService.class).setAction(XrayService.START)
                         .putExtra("config", XrayProfile.config(input, bypassRussia())));
             } catch (Exception error) {
                 Session.desiredEngine = Session.IDLE;
-                Session.report(Session.IDLE, "Не удалось открыть профиль Xray.");
+                Session.report(Session.IDLE, R.string.error_xray_open);
             }
         } else {
             try {
                 startForegroundService(new Intent(this, AwgService.class).setAction(AwgService.START).putExtra("config", input));
             } catch (Exception error) {
                 Session.desiredEngine = Session.IDLE;
-                Session.report(Session.IDLE, "Не удалось запустить AmneziaWG.");
+                Session.report(Session.IDLE, R.string.error_awg_launch);
             }
         }
     }
@@ -875,7 +916,7 @@ public final class MainActivity extends Activity {
             if (stream == null) throw new IllegalArgumentException();
             addProfile(readProfileText(stream));
         } catch (Exception error) {
-            Toast.makeText(this, "Не удалось прочитать файл профиля", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.file_read_failed, Toast.LENGTH_LONG).show();
         }
     }
 }

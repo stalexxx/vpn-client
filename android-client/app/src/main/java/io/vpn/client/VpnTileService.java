@@ -22,19 +22,23 @@ public final class VpnTileService extends TileService {
         super.onCreate();
         Session.enableTileUpdates(this);
     }
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Locales.wrap(base));
+    }
     private final BroadcastReceiver awgState = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             int state = intent.getIntExtra("state", Session.IDLE);
             int health = intent.getIntExtra("health", Session.CHECKING);
-            String status = intent.getStringExtra("status");
-            if (status == null || Session.switching || Session.desiredEngine == Session.XRAY) return;
+            int statusRes = intent.getIntExtra("statusRes", 0);
+            String[] statusArgs = intent.getStringArrayExtra("statusArgs");
+            if (statusRes == 0 || Session.switching || Session.desiredEngine == Session.XRAY) return;
             if (Session.desiredEngine == Session.IDLE) {
                 if (state == Session.AWG && Session.state == Session.IDLE && activeEngine() == Session.AWG)
                     Session.desiredEngine = Session.AWG;
                 else if (!(state == Session.IDLE && Session.state == Session.BUSY)) return;
             }
             if (state == Session.IDLE) Session.desiredEngine = Session.IDLE;
-            Session.report(state, status);
+            Session.report(state, statusRes, statusArgs);
             Session.health = health;
             updateTile();
         }
@@ -70,7 +74,7 @@ public final class VpnTileService extends TileService {
         int engine = Session.stateKnown ? Session.state : activeEngine();
         if (engine == Session.XRAY || engine == Session.AWG) {
             Session.desiredEngine = Session.IDLE;
-            Session.report(Session.BUSY, "Отключение…");
+            Session.report(Session.BUSY, R.string.status_disconnecting);
             Intent stop = new Intent(this, engine == Session.XRAY ? XrayService.class : AwgService.class)
                     .setAction(engine == Session.XRAY ? XrayService.STOP : AwgService.STOP);
             if (engine == Session.AWG) stop.putExtra("receiver", awgResult(false));
@@ -92,14 +96,14 @@ public final class VpnTileService extends TileService {
             boolean awg = input.trim().startsWith("[Interface]");
             String config = awg ? input : XrayProfile.config(input, prefs.getBoolean("routing_russia", true));
             Session.desiredEngine = awg ? Session.AWG : Session.XRAY;
-            Session.report(Session.BUSY, "Запуск VPN…");
+            Session.report(Session.BUSY, R.string.status_starting);
             Intent start = new Intent(this, awg ? AwgService.class : XrayService.class)
                     .setAction(awg ? AwgService.START : XrayService.START).putExtra("config", config);
             if (awg) start.putExtra("receiver", awgResult(true));
             startForegroundService(start);
         } catch (Exception error) {
             Session.desiredEngine = Session.IDLE;
-            Session.report(Session.IDLE, "Не удалось запустить VPN");
+            Session.report(Session.IDLE, R.string.error_vpn_start);
             openApp();
         }
     }
@@ -109,11 +113,11 @@ public final class VpnTileService extends TileService {
             @Override protected void onReceiveResult(int resultCode, android.os.Bundle data) {
                 if (Session.switching || Session.desiredEngine != (starting ? Session.AWG : Session.IDLE)) return;
                 if (resultCode == 1) Session.report(starting ? Session.AWG : Session.IDLE,
-                        starting ? "Проверяем подключение…" : "Отключено");
+                        starting ? R.string.status_connecting : R.string.status_disconnected);
                 else {
                     Session.desiredEngine = starting ? Session.IDLE : Session.AWG;
                     Session.report(starting ? Session.IDLE : Session.AWG,
-                            starting ? "Не удалось запустить AmneziaWG" : "Не удалось отключить AmneziaWG");
+                            starting ? R.string.error_awg_launch : R.string.error_awg_stop);
                 }
                 if (starting && resultCode == 1)
                     sendBroadcast(new Intent(Session.ACTION_QUERY).setPackage(getPackageName()));
@@ -150,9 +154,10 @@ public final class VpnTileService extends TileService {
         tile.setLabel("VPN");
         tile.setState(active ? Tile.STATE_ACTIVE : state == Session.BUSY ? Tile.STATE_UNAVAILABLE : Tile.STATE_INACTIVE);
         if (Build.VERSION.SDK_INT >= 29) {
-            String subtitle = state == Session.BUSY ? "Подождите…" : !active ? "Отключено"
-                    : Session.health == Session.HEALTHY ? "Подключено"
-                    : Session.health == Session.FAILED ? "Не проверено" : "Проверка…";
+            String subtitle = Locales.getString(this, state == Session.BUSY ? R.string.status_wait
+                    : !active ? R.string.status_disconnected
+                    : Session.health == Session.HEALTHY ? R.string.status_connected
+                    : Session.health == Session.FAILED ? R.string.status_unverified : R.string.status_checking);
             tile.setSubtitle(subtitle);
         }
         tile.updateTile();

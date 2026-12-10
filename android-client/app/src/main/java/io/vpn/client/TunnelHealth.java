@@ -1,7 +1,6 @@
 package io.vpn.client;
 
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
@@ -34,7 +33,7 @@ final class TunnelHealth {
 
     static synchronized void startXray(Context context, int port, String user, String password) {
         long current = ++generation;
-        Session.health(Session.CHECKING, "Проверяем подключение…");
+        Session.health(Session.CHECKING, R.string.status_connecting);
         WORK.execute(() -> check(context.getApplicationContext(), current, port, user, password, true, null, 0));
     }
 
@@ -42,12 +41,12 @@ final class TunnelHealth {
                                       java.util.Set<java.net.InetAddress> addresses) {
         long current = ++generation;
         if (!defaultRoute) {
-            Session.health(Session.FAILED, "Проверка недоступна: профиль не направляет весь IPv4-трафик в VPN");
-            notifyAwg(context, "Маршрут VPN не позволяет проверить IP");
+            Session.health(Session.FAILED, R.string.health_unavailable);
+            notifyAwg(context, Locales.getString(context, R.string.health_no_route));
             return;
         }
-        Session.health(Session.CHECKING, "Проверяем подключение…");
-        notifyAwg(context, "Проверяем подключение…");
+        Session.health(Session.CHECKING, R.string.status_connecting);
+        notifyAwg(context, Locales.getString(context, R.string.status_connecting));
         java.util.Set<java.net.InetAddress> expected = new java.util.HashSet<>(addresses);
         long startupDeadline = android.os.SystemClock.elapsedRealtime() + 20000;
         WORK.execute(() -> check(context.getApplicationContext(), current, 0, "", "", false, expected, startupDeadline));
@@ -69,13 +68,15 @@ final class TunnelHealth {
             boolean healthy = ip != null && isIpAddress(ip);
             boolean starting = !healthy && android.os.SystemClock.elapsedRealtime() < startupDeadline;
             if (healthy) {
-                Session.health(Session.HEALTHY, "Внешний IP: " + ip);
-                if (xray) XrayService.updateNotification(context, "Подключено · IP " + ip);
-                else notifyAwg(context, "Подключено · IP " + ip);
+                Session.health(Session.HEALTHY, R.string.status_external_ip, ip);
+                String connected = Locales.getString(context, R.string.status_connected_ip, ip);
+                if (xray) XrayService.updateNotification(context, connected);
+                else notifyAwg(context, connected);
             } else if (!starting) {
-                Session.health(Session.FAILED, "Не удалось проверить VPN через ipify. Повторяем…");
-                if (xray) XrayService.updateNotification(context, "Не удалось проверить VPN через ipify");
-                else notifyAwg(context, "Не удалось проверить VPN через ipify");
+                Session.health(Session.FAILED, R.string.health_retry);
+                String failed = Locales.getString(context, R.string.health_failed);
+                if (xray) XrayService.updateNotification(context, failed);
+                else notifyAwg(context, failed);
             }
             int delay = healthy ? 30 : starting ? 1 : 5;
             long nextDeadline = healthy ? 0 : startupDeadline;
@@ -198,13 +199,8 @@ final class TunnelHealth {
     }
 
     private static void notifyAwg(Context context, String message) {
+        Session.ensureChannel(context, Session.AWG);
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        NotificationChannel channel = new NotificationChannel("vpn_status_awg", "Статус AmneziaWG VPN",
-                NotificationManager.IMPORTANCE_DEFAULT);
-        channel.setSound(null, null);
-        channel.enableVibration(false);
-        channel.setShowBadge(false);
-        manager.createNotificationChannel(channel);
         Notification notification = AwgService.notification(context, message);
         try { manager.notify(2, notification); } catch (SecurityException ignored) {}
     }

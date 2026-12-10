@@ -1,7 +1,6 @@
 package io.vpn.client;
 
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
@@ -34,13 +33,17 @@ public final class XrayService extends VpnService {
         Session.enableTileUpdates(this);
     }
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Locales.wrap(base));
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) return START_NOT_STICKY;
         if (STOP.equals(intent.getAction())) {
             TunnelHealth.stop(this);
             WORK.execute(() -> {
                 closeTunnel();
-                Session.report(Session.IDLE, "Отключено");
+                Session.report(Session.IDLE, R.string.status_disconnected);
                 stopSelf(startId);
             });
             return START_NOT_STICKY;
@@ -55,14 +58,8 @@ public final class XrayService extends VpnService {
             // Android binds VPN services with its own action. It must never start a new tunnel.
             return START_NOT_STICKY;
         }
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        NotificationChannel channel = new NotificationChannel("vpn_status_xray", "Статус Xray VPN",
-                NotificationManager.IMPORTANCE_DEFAULT);
-        channel.setSound(null, null);
-        channel.enableVibration(false);
-        channel.setShowBadge(false);
-        manager.createNotificationChannel(channel);
-        startForeground(1, notification(this, "Проверяем подключение…"));
+        Session.ensureChannel(this, Session.XRAY);
+        startForeground(1, notification(this, Locales.getString(this, R.string.status_connecting)));
         String config = intent.getStringExtra("config");
         android.os.ResultReceiver receiver = intent.getParcelableExtra("receiver");
         WORK.execute(() -> {
@@ -91,13 +88,13 @@ public final class XrayService extends VpnService {
                 String checkedConfig = XrayProfile.withProbe(config, probePort, probeUser, probePassword);
                 Engine.start(checkedConfig, tun.getFd(), geoFile.getParent());
                 currentConfig = checkedConfig;
-                Session.report(Session.XRAY, "Проверяем подключение…");
+                Session.report(Session.XRAY, R.string.status_connecting);
                 TunnelHealth.startXray(this, probePort, probeUser, probePassword);
                 if (receiver != null) receiver.send(1, null);
             } catch (Exception | LinkageError error) {
                 closeTunnel();
                 if (!Session.switching) Session.desiredEngine = Session.IDLE;
-                Session.report(Session.IDLE, "Не удалось запустить Xray. Проверьте профиль.");
+                Session.report(Session.IDLE, R.string.error_xray_start);
                 if (receiver != null) receiver.send(0, null);
                 stopSelf(startId);
             }
@@ -116,7 +113,7 @@ public final class XrayService extends VpnService {
             String checked = XrayProfile.withProbe(config, probePort, probeUser, probePassword);
             Engine.start(checked, tun.getFd(), getFilesDir().getAbsolutePath());
             currentConfig = checked;
-            Session.report(Session.XRAY, "Проверяем подключение…");
+            Session.report(Session.XRAY, R.string.status_connecting);
             TunnelHealth.startXray(this, probePort, probeUser, probePassword);
             if (receiver != null) receiver.send(1, null);
         } catch (Exception | LinkageError error) {
@@ -124,12 +121,12 @@ public final class XrayService extends VpnService {
             try {
                 Engine.start(oldConfig, tun.getFd(), getFilesDir().getAbsolutePath());
                 currentConfig = oldConfig;
-                Session.report(Session.XRAY, "Проверяем подключение…");
+                Session.report(Session.XRAY, R.string.status_connecting);
                 TunnelHealth.startXray(this, probePort, probeUser, probePassword);
                 restored = true;
             } catch (Exception | LinkageError restoreError) {
                 closeTunnel();
-                Session.report(Session.IDLE, "Не удалось восстановить прежнее соединение");
+                Session.report(Session.IDLE, R.string.error_restore);
                 stopSelf();
             }
             if (receiver != null) {
@@ -145,14 +142,17 @@ public final class XrayService extends VpnService {
                 PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(context, 1, new Intent(context, XrayService.class)
                 .setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(context, "vpn_status_xray")
-                .setSmallIcon(R.drawable.ic_vpn_status).setContentTitle("VPN Client")
+        return new Notification.Builder(context, Session.channelId(Session.XRAY))
+                .setSmallIcon(R.drawable.ic_vpn_status)
+                .setContentTitle(Locales.getString(context, R.string.notification_title))
                 .setContentText(message).setContentIntent(open).setOnlyAlertOnce(true)
-                .addAction(new Notification.Action.Builder(null, "Отключить", stop).build())
+                .addAction(new Notification.Action.Builder(null,
+                        Locales.getString(context, R.string.notification_disconnect), stop).build())
                 .setOngoing(true).build();
     }
 
     static void updateNotification(Context context, String message) {
+        Session.ensureChannel(context, Session.XRAY);
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         try {
             manager.notify(1, notification(context, message));
@@ -180,7 +180,7 @@ public final class XrayService extends VpnService {
         TunnelHealth.stop(this);
         WORK.execute(() -> {
             closeTunnel();
-            if (Session.state == Session.XRAY) Session.report(Session.IDLE, "Отключено");
+            if (Session.state == Session.XRAY) Session.report(Session.IDLE, R.string.status_disconnected);
         });
         super.onDestroy();
     }

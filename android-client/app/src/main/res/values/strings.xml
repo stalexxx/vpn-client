@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Main screen -->
+    <string name="settings_open">Settings</string>
+    <string name="add_profile">+ ADD</string>
+    <string name="configurations_heading">Configurations</string>
+    <string name="add_blocked">Disconnect the VPN to add a configuration</string>
+    <string name="profiles_load_failed">Could not read the saved configurations</string>
+    <string name="profiles_save_failed">Could not save the configurations</string>
+    <string name="toggle_connect">Connect VPN</string>
+    <string name="toggle_disconnect">Disconnect VPN</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_checking">Checking…</string>
+    <string name="status_unverified">Not verified</string>
+    <string name="status_wait">Please wait…</string>
+    <string name="action_connect">Connect</string>
+    <string name="select_profile">Select a configuration</string>
+    <string name="empty_profiles">Add a link or a configuration file</string>
+    <string name="group_local">My configurations</string>
+    <string name="server_unknown">server</string>
+    <string name="group_expand">Expand group %1$s</string>
+    <string name="group_collapse">Collapse group %1$s</string>
+    <string name="protocol_xray">Xray</string>
+    <string name="protocol_xray_subscription">Xray · subscription</string>
+    <string name="protocol_awg">AmneziaWG</string>
+    <string name="protocol_awg_subscription">AmneziaWG · subscription</string>
+    <string name="profile_actions">Actions for %1$s</string>
+    <string name="subscription_group_plain">Subscription · %1$s</string>
+    <plurals name="subscription_group">
+        <item quantity="one">Subscription · %1$s · %2$d</item>
+        <item quantity="other">Subscription · %1$s · %2$d</item>
+    </plurals>
+    <plurals name="subscription_entry">
+        <item quantity="one">%1$s · %2$d</item>
+        <item quantity="other">%1$s · %2$d</item>
+    </plurals>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_language">Language · %1$s</string>
+    <string name="settings_routing">Xray routing · %1$s</string>
+    <string name="settings_subscriptions">Subscriptions</string>
+    <string name="settings_tile">Quick Settings tile</string>
+    <string name="language_title">Language</string>
+    <string name="language_en">English</string>
+    <string name="language_ru">Русский</string>
+    <string name="language_system">System</string>
+    <string name="routing_direct">Russia direct</string>
+    <string name="routing_all">Everything through the VPN</string>
+    <string name="routing_title">Xray routing</string>
+    <string name="routing_locked">Disconnect the VPN before changing the routing.</string>
+    <string name="routing_direct_option">Russian IP ranges directly</string>
+    <string name="got_it">Got it</string>
+    <string name="close">Close</string>
+    <string name="cancel">Cancel</string>
+    <string name="tile_add_failed">Add the VPN tile through Android Quick Settings</string>
+    <string name="tile_add_manual">Open Android Quick Settings editing and add the VPN tile</string>
+
+    <!-- Configuration actions -->
+    <string name="view">View</string>
+    <string name="rename">Rename</string>
+    <string name="delete">Delete</string>
+    <string name="delete_profile">Delete configuration \"%1$s\"?</string>
+    <string name="copy">Copy</string>
+    <string name="clip_label">VPN configuration</string>
+    <string name="rename_title">Configuration name</string>
+    <string name="save">Save</string>
+
+    <!-- Adding configurations -->
+    <string name="add_title">Add configuration</string>
+    <string name="add_paste">Paste link or text</string>
+    <string name="add_scan">Scan QR code</string>
+    <string name="add_file">Open file</string>
+    <string name="add_subscription">Add subscription</string>
+    <string name="scan_prompt">Point the camera at the configuration QR code</string>
+    <string name="new_profile_title">New configuration</string>
+    <string name="profile_hint">VLESS, AmneziaWG or subscription link, Xray JSON or AmneziaWG configuration</string>
+    <string name="add">Add</string>
+    <string name="subscription_hint">https://example.com/subscription</string>
+    <string name="invalid_subscription_url">Enter an HTTP or HTTPS link</string>
+    <string name="subscriptions_title">Subscriptions</string>
+    <string name="subscriptions_empty">No subscriptions yet</string>
+    <string name="subscription_unnamed">Subscription</string>
+    <string name="refresh">Refresh</string>
+    <string name="delete_subscription">Delete subscription</string>
+    <string name="subscription_locked">Disconnect the VPN to change the subscription</string>
+    <string name="delete_subscription_message">Delete the subscription and its configurations?</string>
+    <string name="subscription_invalid">The subscription contains invalid or unsupported configurations</string>
+    <string name="loading_link">Loading the link…</string>
+    <string name="load_failed">Could not load the link</string>
+    <string name="profile_too_large">Provide a profile up to 256 KB</string>
+    <string name="profiles_none_new">No new supported configurations</string>
+    <string name="open_failed">Could not open the configuration</string>
+    <string name="file_read_failed">Could not read the profile file</string>
+    <plurals name="profiles_imported">
+        <item quantity="one">Added %1$d configuration</item>
+        <item quantity="other">Added %1$d configurations</item>
+    </plurals>
+    <plurals name="profiles_imported_skipped">
+        <item quantity="one">Added %1$d configuration, skipped %2$d</item>
+        <item quantity="other">Added %1$d configurations, skipped %2$d</item>
+    </plurals>
+    <plurals name="subscription_updated">
+        <item quantity="one">Subscription updated: %1$d configuration</item>
+        <item quantity="other">Subscription updated: %1$d configurations</item>
+    </plurals>
+
+    <!-- Connection status -->
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_connecting">Checking the connection…</string>
+    <string name="status_disconnecting">Disconnecting…</string>
+    <string name="status_starting">Starting VPN…</string>
+    <string name="status_switching">Switching configuration…</string>
+    <string name="status_switching_short">Switching…</string>
+    <string name="status_connecting_vpn">Connecting…</string>
+    <string name="status_external_ip">External IP: %1$s</string>
+    <string name="status_connected_ip">Connected · IP %1$s</string>
+
+    <!-- Errors and health checks -->
+    <string name="health_unavailable">Check unavailable: the profile does not send all IPv4 traffic through the VPN</string>
+    <string name="health_no_route">The VPN route does not allow checking the IP</string>
+    <string name="health_retry">Could not verify the VPN through ipify. Retrying…</string>
+    <string name="health_failed">Could not verify the VPN through ipify</string>
+    <string name="error_xray_open">Could not open the Xray profile.</string>
+    <string name="error_xray_start">Could not start Xray. Check the profile.</string>
+    <string name="error_awg_launch">Could not start AmneziaWG.</string>
+    <string name="error_awg_start">Could not start AmneziaWG. Check the profile.</string>
+    <string name="error_awg_stop">Could not stop AmneziaWG</string>
+    <string name="error_restore">Could not restore the previous connection</string>
+    <string name="error_switch_restored">Could not switch configuration. The previous one was restored.</string>
+    <string name="error_switch">Could not switch configuration</string>
+    <string name="error_vpn_start">Could not start VPN</string>
+
+    <!-- Notification -->
+    <string name="notification_title">VPN Client</string>
+    <string name="notification_disconnect">Disconnect</string>
+    <string name="channel_xray">Xray VPN status</string>
+    <string name="channel_awg">AmneziaWG VPN status</string>
+</resources>

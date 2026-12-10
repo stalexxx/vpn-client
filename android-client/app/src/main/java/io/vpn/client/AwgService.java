@@ -1,7 +1,6 @@
 package io.vpn.client;
 
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
@@ -33,7 +32,7 @@ public final class AwgService extends Service {
         @Override public void onStateChange(State state) {
             if (state == State.DOWN && Session.state == Session.AWG) {
                 TunnelHealth.stop(AwgService.this);
-                Session.report(Session.IDLE, "Отключено");
+                Session.report(Session.IDLE, R.string.status_disconnected);
                 stopSelf();
             }
         }
@@ -50,20 +49,24 @@ public final class AwgService extends Service {
         else registerReceiver(query, filter);
     }
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Locales.wrap(base));
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) return START_NOT_STICKY;
         if (STOP.equals(intent.getAction())) {
             android.os.ResultReceiver receiver = intent.getParcelableExtra("receiver");
             TunnelHealth.stop(this);
-            Session.report(Session.BUSY, "Отключение…");
+            Session.report(Session.BUSY, R.string.status_disconnecting);
             WORK.execute(() -> {
                 try {
                     if (backend != null) backend.setState(tunnel, Tunnel.State.DOWN, null);
-                    Session.report(Session.IDLE, "Отключено");
+                    Session.report(Session.IDLE, R.string.status_disconnected);
                     if (receiver != null) receiver.send(1, null);
                     stopSelf(startId);
                 } catch (Exception error) {
-                    Session.report(Session.AWG, "Не удалось отключить AmneziaWG");
+                    Session.report(Session.AWG, R.string.error_awg_stop);
                     if (receiver != null) receiver.send(0, null);
                 }
             });
@@ -73,22 +76,16 @@ public final class AwgService extends Service {
             String input = intent.getStringExtra("config");
             android.os.ResultReceiver receiver = intent.getParcelableExtra("receiver");
             TunnelHealth.stop(this);
-            Session.report(Session.BUSY, "Переключение…");
+            Session.report(Session.BUSY, R.string.status_switching_short);
             WORK.execute(() -> switchProfile(input, receiver));
             return START_NOT_STICKY;
         }
         if (!START.equals(intent.getAction())) return START_NOT_STICKY;
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        NotificationChannel channel = new NotificationChannel("vpn_status_awg", "Статус AmneziaWG VPN",
-                NotificationManager.IMPORTANCE_DEFAULT);
-        channel.setSound(null, null);
-        channel.enableVibration(false);
-        channel.setShowBadge(false);
-        manager.createNotificationChannel(channel);
-        startForeground(2, notification(this, "Подключаемся…"));
+        Session.ensureChannel(this, Session.AWG);
+        startForeground(2, notification(this, Locales.getString(this, R.string.status_connecting_vpn)));
         String input = intent.getStringExtra("config");
         android.os.ResultReceiver receiver = intent.getParcelableExtra("receiver");
-        Session.report(Session.BUSY, "Запуск VPN…");
+        Session.report(Session.BUSY, R.string.status_starting);
         WORK.execute(() -> {
             try {
                 Config config = Config.parse(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
@@ -99,7 +96,7 @@ public final class AwgService extends Service {
                 if (receiver != null) receiver.send(1, null);
             } catch (Exception | LinkageError error) {
                 TunnelHealth.stop(this);
-                Session.report(Session.IDLE, "Не удалось запустить AmneziaWG. Проверьте профиль.");
+                Session.report(Session.IDLE, R.string.error_awg_start);
                 if (receiver != null) receiver.send(0, null);
                 stopSelf(startId);
             }
@@ -110,7 +107,7 @@ public final class AwgService extends Service {
     private void reportRunning(Config config) {
         boolean defaultRoute = config.getPeers().stream().anyMatch(peer ->
                 peer.getAllowedIps().stream().anyMatch(ip -> ip.toString().equals("0.0.0.0/0")));
-        Session.report(Session.AWG, "Проверяем подключение…");
+        Session.report(Session.AWG, R.string.status_connecting);
         java.util.Set<java.net.InetAddress> addresses = new java.util.HashSet<>();
         for (org.amnezia.awg.config.InetNetwork address : config.getInterface().getAddresses()) {
             addresses.add(address.getAddress());
@@ -133,7 +130,7 @@ public final class AwgService extends Service {
                 currentConfig = oldConfig;
                 reportRunning(oldConfig);
             } else {
-                Session.report(Session.IDLE, "Не удалось восстановить прежнее соединение");
+                Session.report(Session.IDLE, R.string.error_restore);
                 stopSelf();
             }
             if (receiver != null) {
@@ -149,10 +146,12 @@ public final class AwgService extends Service {
                 PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(context, 2,
                 new Intent(context, AwgService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(context, "vpn_status_awg")
-                .setSmallIcon(R.drawable.ic_vpn_status).setContentTitle("VPN Client")
+        return new Notification.Builder(context, Session.channelId(Session.AWG))
+                .setSmallIcon(R.drawable.ic_vpn_status)
+                .setContentTitle(Locales.getString(context, R.string.notification_title))
                 .setContentText(message).setContentIntent(open).setOnlyAlertOnce(true)
-                .addAction(new Notification.Action.Builder(null, "Отключить", stop).build())
+                .addAction(new Notification.Action.Builder(null,
+                        Locales.getString(context, R.string.notification_disconnect), stop).build())
                 .setOngoing(true).build();
     }
 

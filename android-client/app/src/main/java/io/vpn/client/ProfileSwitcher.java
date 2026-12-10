@@ -16,7 +16,7 @@ final class ProfileSwitcher {
         Context app = context.getApplicationContext();
         Session.switching = true;
         Session.desiredEngine = target;
-        Session.report(Session.BUSY, "Переключение конфигурации…");
+        Session.report(Session.BUSY, R.string.status_switching);
         ResultReceiver result = new ResultReceiver(MAIN) {
             @Override protected void onReceiveResult(int resultCode, Bundle data) {
                 if (resultCode == 1) {
@@ -32,11 +32,11 @@ final class ProfileSwitcher {
                     Session.switching = false;
                     if (restored) {
                         finish(app, previous);
-                        Toast.makeText(app, "Не удалось переключить конфигурацию. Прежняя восстановлена.",
+                        Toast.makeText(app, Locales.getString(app, R.string.error_switch_restored),
                                 Toast.LENGTH_LONG).show();
                     } else {
                         Session.desiredEngine = Session.IDLE;
-                        Session.report(Session.IDLE, "Не удалось восстановить соединение");
+                        Session.report(Session.IDLE, R.string.error_restore);
                     }
                     return;
                 }
@@ -44,12 +44,12 @@ final class ProfileSwitcher {
                     @Override protected void onReceiveResult(int code, Bundle ignored) {
                         if (code == 1) {
                             finish(app, previous);
-                            Toast.makeText(app, "Не удалось переключить конфигурацию. Прежняя восстановлена.",
+                            Toast.makeText(app, Locales.getString(app, R.string.error_switch_restored),
                                     Toast.LENGTH_LONG).show();
                         } else {
                             Session.switching = false;
                             Session.desiredEngine = Session.IDLE;
-                            Session.report(Session.IDLE, "Не удалось восстановить соединение");
+                            Session.report(Session.IDLE, R.string.error_restore);
                         }
                     }
                 };
@@ -58,7 +58,7 @@ final class ProfileSwitcher {
                 } catch (Exception error) {
                     Session.switching = false;
                     Session.desiredEngine = Session.IDLE;
-                    Session.report(Session.IDLE, "Не удалось восстановить соединение");
+                    Session.report(Session.IDLE, R.string.error_restore);
                 }
             }
         };
@@ -67,8 +67,8 @@ final class ProfileSwitcher {
         } catch (Exception error) {
             Session.switching = false;
             Session.desiredEngine = previous;
-            Session.report(previous, "Не удалось переключить конфигурацию");
-            Toast.makeText(app, "Не удалось переключить конфигурацию", Toast.LENGTH_LONG).show();
+            Session.report(previous, R.string.error_switch);
+            Toast.makeText(app, Locales.getString(app, R.string.error_switch), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -94,10 +94,10 @@ final class ProfileSwitcher {
         Session.switching = false;
         Session.desiredEngine = engine;
         if (engine == Session.AWG) {
-            Session.report(Session.AWG, "Проверяем подключение…");
+            Session.report(Session.AWG, R.string.status_connecting);
             context.sendBroadcast(new Intent(Session.ACTION_QUERY).setPackage(context.getPackageName()));
         } else {
-            Session.report(Session.XRAY, Session.status);
+            Session.report(Session.XRAY);
         }
     }
 }

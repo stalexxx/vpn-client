@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Main screen -->
+    <string name="settings_open">Настройки</string>
+    <string name="add_profile">+ ДОБАВИТЬ</string>
+    <string name="configurations_heading">Конфигурации</string>
+    <string name="add_blocked">Отключите VPN, чтобы добавить конфигурацию</string>
+    <string name="profiles_load_failed">Не удалось прочитать сохранённые конфигурации</string>
+    <string name="profiles_save_failed">Не удалось сохранить конфигурации</string>
+    <string name="toggle_connect">Подключить VPN</string>
+    <string name="toggle_disconnect">Отключить VPN</string>
+    <string name="status_connected">Подключено</string>
+    <string name="status_checking">Проверка…</string>
+    <string name="status_unverified">Не проверено</string>
+    <string name="status_wait">Подождите…</string>
+    <string name="action_connect">Подключить</string>
+    <string name="select_profile">Выберите конфигурацию</string>
+    <string name="empty_profiles">Добавьте ссылку или файл конфигурации</string>
+    <string name="group_local">Мои конфигурации</string>
+    <string name="server_unknown">сервер</string>
+    <string name="group_expand">Развернуть группу %1$s</string>
+    <string name="group_collapse">Свернуть группу %1$s</string>
+    <string name="protocol_xray">Xray</string>
+    <string name="protocol_xray_subscription">Xray · подписка</string>
+    <string name="protocol_awg">AmneziaWG</string>
+    <string name="protocol_awg_subscription">AmneziaWG · подписка</string>
+    <string name="profile_actions">Действия с конфигурацией %1$s</string>
+    <string name="subscription_group_plain">Подписка · %1$s</string>
+    <plurals name="subscription_group">
+        <item quantity="one">Подписка · %1$s · %2$d</item>
+        <item quantity="few">Подписка · %1$s · %2$d</item>
+        <item quantity="many">Подписка · %1$s · %2$d</item>
+        <item quantity="other">Подписка · %1$s · %2$d</item>
+    </plurals>
+    <plurals name="subscription_entry">
+        <item quantity="one">%1$s · %2$d</item>
+        <item quantity="few">%1$s · %2$d</item>
+        <item quantity="many">%1$s · %2$d</item>
+        <item quantity="other">%1$s · %2$d</item>
+    </plurals>
+
+    <!-- Settings -->
+    <string name="settings_title">Настройки</string>
+    <string name="settings_language">Язык · %1$s</string>
+    <string name="settings_routing">Маршрутизация Xray · %1$s</string>
+    <string name="settings_subscriptions">Подписки</string>
+    <string name="settings_tile">Плитка быстрых настроек</string>
+    <string name="language_title">Язык</string>
+    <string name="language_en">English</string>
+    <string name="language_ru">Русский</string>
+    <string name="language_system">Системный</string>
+    <string name="routing_direct">Россия напрямую</string>
+    <string name="routing_all">Всё через VPN</string>
+    <string name="routing_title">Маршрутизация Xray</string>
+    <string name="routing_locked">Чтобы изменить маршрутизацию, сначала отключите VPN.</string>
+    <string name="routing_direct_option">Российские IP-сети напрямую</string>
+    <string name="got_it">Понятно</string>
+    <string name="close">Закрыть</string>
+    <string name="cancel">Отмена</string>
+    <string name="tile_add_failed">Добавьте VPN через изменение быстрых настроек Android</string>
+    <string name="tile_add_manual">Откройте изменение быстрых настроек Android и добавьте плитку VPN</string>
+
+    <!-- Configuration actions -->
+    <string name="view">Посмотреть</string>
+    <string name="rename">Переименовать</string>
+    <string name="delete">Удалить</string>
+    <string name="delete_profile">Удалить конфигурацию «%1$s»?</string>
+    <string name="copy">Копировать</string>
+    <string name="clip_label">VPN конфигурация</string>
+    <string name="rename_title">Название конфигурации</string>
+    <string name="save">Сохранить</string>
+
+    <!-- Adding configurations -->
+    <string name="add_title">Добавить конфигурацию</string>
+    <string name="add_paste">Вставить ссылку или текст</string>
+    <string name="add_scan">Сканировать QR-код</string>
+    <string name="add_file">Открыть файл</string>
+    <string name="add_subscription">Добавить подписку</string>
+    <string name="scan_prompt">Наведите камеру на QR-код конфигурации</string>
+    <string name="new_profile_title">Новая конфигурация</string>
+    <string name="profile_hint">Ссылка VLESS, AmneziaWG или подписки, Xray JSON или конфигурация AmneziaWG</string>
+    <string name="add">Добавить</string>
+    <string name="subscription_hint">https://example.com/subscription</string>
+    <string name="invalid_subscription_url">Укажите ссылку HTTP или HTTPS</string>
+    <string name="subscriptions_title">Подписки</string>
+    <string name="subscriptions_empty">Подписок пока нет</string>
+    <string name="subscription_unnamed">Подписка</string>
+    <string name="refresh">Обновить</string>
+    <string name="delete_subscription">Удалить подписку</string>
+    <string name="subscription_locked">Отключите VPN для изменения подписки</string>
+    <string name="delete_subscription_message">Удалить подписку и её конфигурации?</string>
+    <string name="subscription_invalid">Подписка содержит неверные или неподдерживаемые конфигурации</string>
+    <string name="loading_link">Загружаем ссылку…</string>
+    <string name="load_failed">Не удалось загрузить ссылку</string>
+    <string name="profile_too_large">Укажите профиль размером до 256 КБ</string>
+    <string name="profiles_none_new">Нет новых поддерживаемых конфигураций</string>
+    <string name="open_failed">Не удалось открыть конфигурацию</string>
+    <string name="file_read_failed">Не удалось прочитать файл профиля</string>
+    <plurals name="profiles_imported">
+        <item quantity="one">Добавлена %1$d конфигурация</item>
+        <item quantity="few">Добавлено %1$d конфигурации</item>
+        <item quantity="many">Добавлено %1$d конфигураций</item>
+        <item quantity="other">Добавлено %1$d конфигурации</item>
+    </plurals>
+    <plurals name="profiles_imported_skipped">
+        <item quantity="one">Добавлена %1$d конфигурация, пропущено: %2$d</item>
+        <item quantity="few">Добавлено %1$d конфигурации, пропущено: %2$d</item>
+        <item quantity="many">Добавлено %1$d конфигураций, пропущено: %2$d</item>
+        <item quantity="other">Добавлено %1$d конфигурации, пропущено: %2$d</item>
+    </plurals>
+    <plurals name="subscription_updated">
+        <item quantity="one">Подписка обновлена: %1$d конфигурация</item>
+        <item quantity="few">Подписка обновлена: %1$d конфигурации</item>
+        <item quantity="many">Подписка обновлена: %1$d конфигураций</item>
+        <item quantity="other">Подписка обновлена: %1$d конфигурации</item>
+    </plurals>
+
+    <!-- Connection status -->
+    <string name="status_disconnected">Отключено</string>
+    <string name="status_connecting">Проверяем подключение…</string>
+    <string name="status_disconnecting">Отключение…</string>
+    <string name="status_starting">Запуск VPN…</string>
+    <string name="status_switching">Переключение конфигурации…</string>
+    <string name="status_switching_short">Переключение…</string>
+    <string name="status_connecting_vpn">Подключаемся…</string>
+    <string name="status_external_ip">Внешний IP: %1$s</string>
+    <string name="status_connected_ip">Подключено · IP %1$s</string>
+
+    <!-- Errors and health checks -->
+    <string name="health_unavailable">Проверка недоступна: профиль не направляет весь IPv4-трафик в VPN</string>
+    <string name="health_no_route">Маршрут VPN не позволяет проверить IP</string>
+    <string name="health_retry">Не удалось проверить VPN через ipify. Повторяем…</string>
+    <string name="health_failed">Не удалось проверить VPN через ipify</string>
+    <string name="error_xray_open">Не удалось открыть профиль Xray.</string>
+    <string name="error_xray_start">Не удалось запустить Xray. Проверьте профиль.</string>
+    <string name="error_awg_launch">Не удалось запустить AmneziaWG.</string>
+    <string name="error_awg_start">Не удалось запустить AmneziaWG. Проверьте профиль.</string>
+    <string name="error_awg_stop">Не удалось отключить AmneziaWG</string>
+    <string name="error_restore">Не удалось восстановить прежнее соединение</string>
+    <string name="error_switch_restored">Не удалось переключить конфигурацию. Прежняя восстановлена.</string>
+    <string name="error_switch">Не удалось переключить конфигурацию</string>
+    <string name="error_vpn_start">Не удалось запустить VPN</string>
+
+    <!-- Notification -->
+    <string name="notification_title">VPN Client</string>
+    <string name="notification_disconnect">Отключить</string>
+    <string name="channel_xray">Статус Xray VPN</string>
+    <string name="channel_awg">Статус AmneziaWG VPN</string>
+</resources>
