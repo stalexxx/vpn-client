@@ -14,7 +14,6 @@ var instance *core.Instance
 
 // Calls are serialized by XrayService.
 func Start(config string, fd int, assetDir string) error {
-	Stop()
 	if err := os.Setenv("XRAY_TUN_FD", strconv.Itoa(fd)); err != nil {
 		return err
 	}
@@ -26,6 +25,8 @@ func Start(config string, fd int, assetDir string) error {
 	if err != nil {
 		return err
 	}
+	// Parse before stopping the active instance so malformed profiles do not interrupt it.
+	Stop()
 	next, err := core.New(parsed)
 	if err != nil {
 		return err

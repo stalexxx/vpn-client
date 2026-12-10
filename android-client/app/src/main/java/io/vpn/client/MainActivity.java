@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
     private static final int ACCENT = Color.rgb(167, 235, 190);
     private static final ExecutorService IMPORT_WORK = Executors.newSingleThreadExecutor();
     private static final class Profile {
-        String id, name, input;
+        String id, name, input, source = "", sourceKey = "";
         Profile(String id, String name, String input) {
             this.id = id;
             this.name = name;
@@ -66,6 +66,7 @@ public final class MainActivity extends Activity {
     private TextView status, selectedLabel, actionLabel;
     private ImageButton toggle;
     private Button add;
+    private boolean awaitingAwgState;
     private final Runnable refresh = this::render;
     private final BroadcastReceiver awgState = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -73,8 +74,17 @@ public final class MainActivity extends Activity {
             int health = intent.getIntExtra("health", Session.CHECKING);
             String message = intent.getStringExtra("status");
             if (message == null) return;
-            // Ignore delayed AWG messages after a different VPN engine has started.
-            if (Session.state == Session.XRAY) return;
+            if (Session.switching || Session.desiredEngine == Session.XRAY) return;
+            if (Session.desiredEngine == Session.IDLE) {
+                if (state == Session.AWG && Session.state == Session.IDLE
+                        && awaitingAwgState && hasOwnedVpn()) {
+                    Session.desiredEngine = Session.AWG;
+                } else if (!(state == Session.IDLE && Session.state == Session.BUSY)) {
+                    return;
+                }
+            }
+            awaitingAwgState = false;
+            if (state == Session.IDLE) Session.desiredEngine = Session.IDLE;
             Session.health = health;
             Session.report(state, message);
             Session.health = health;
@@ -221,8 +231,10 @@ public final class MainActivity extends Activity {
             JSONArray array = new JSONArray(raw);
             for (int i = 0; i < array.length(); i++) {
                 JSONObject entry = array.getJSONObject(i);
-                profiles.add(new Profile(entry.getString("id"), entry.getString("name"),
-                        entry.getString("input")));
+                Profile profile = new Profile(entry.getString("id"), entry.getString("name"), entry.getString("input"));
+                profile.source = entry.optString("source", "");
+                profile.sourceKey = entry.optString("sourceKey", "");
+                profiles.add(profile);
             }
         } catch (Exception error) {
             Toast.makeText(this, "Не удалось прочитать сохранённые конфигурации", Toast.LENGTH_LONG).show();
@@ -234,7 +246,7 @@ public final class MainActivity extends Activity {
         try {
             for (Profile profile : profiles) {
                 array.put(new JSONObject().put("id", profile.id).put("name", profile.name)
-                        .put("input", profile.input));
+                        .put("input", profile.input).put("source", profile.source).put("sourceKey", profile.sourceKey));
             }
         } catch (Exception error) {
             Toast.makeText(this, "Не удалось сохранить конфигурации", Toast.LENGTH_LONG).show();
@@ -252,6 +264,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         Session.listener = refresh;
+        awaitingAwgState = Session.desiredEngine == Session.IDLE && Session.state == Session.IDLE;
         sendBroadcast(new Intent(Session.ACTION_QUERY).setPackage(getPackageName()));
         render();
     }
@@ -266,8 +279,20 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private boolean hasOwnedVpn() {
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        for (android.net.Network network : manager.getAllNetworks()) {
+            android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
+            if (capabilities != null && capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                    && (android.os.Build.VERSION.SDK_INT < 29
+                    || capabilities.getOwnerUid() == android.os.Process.myUid())) return true;
+        }
+        return false;
+    }
+
     private void render() {
         if (status == null) return;
+        selectedId = getPreferences(MODE_PRIVATE).getString("selected", selectedId);
         int state = Session.state;
         boolean connected = state == Session.XRAY || state == Session.AWG;
         boolean idle = state == Session.IDLE;
@@ -297,7 +322,52 @@ public final class MainActivity extends Activity {
             list.addView(empty);
             return;
         }
+        java.util.LinkedHashMap<String, ArrayList<Profile>> groups = new java.util.LinkedHashMap<>();
         for (Profile profile : profiles) {
+            ArrayList<Profile> group = groups.get(profile.source);
+            if (group == null) {
+                group = new ArrayList<>();
+                groups.put(profile.source, group);
+            }
+            group.add(profile);
+        }
+        if (groups.containsKey("")) renderGroup("", groups.remove(""), idle, state);
+        for (java.util.Map.Entry<String, ArrayList<Profile>> group : groups.entrySet()) {
+            renderGroup(group.getKey(), group.getValue(), idle, state);
+        }
+    }
+
+    private void renderGroup(String source, ArrayList<Profile> group, boolean idle, int state) {
+        String key = "collapsed_group_" + UUID.nameUUIDFromBytes(source.getBytes(StandardCharsets.UTF_8));
+        boolean collapsed = getPreferences(MODE_PRIVATE).getBoolean(key, false);
+        String title;
+        if (source.isEmpty()) title = "Мои конфигурации";
+        else {
+            String host = Uri.parse(source).getHost();
+            JSONArray saved = subscriptions();
+            int index = 0;
+            for (int i = 0; i < saved.length(); i++) if (source.equals(saved.optString(i))) { index = i + 1; break; }
+            title = "Подписка · " + (host == null ? "сервер" : host) + (index > 0 ? " · " + index : "");
+        }
+        boolean containsSelected = false;
+        for (Profile profile : group) if (profile.id.equals(selectedId)) containsSelected = true;
+        TextView header = label((collapsed ? "▸  " : "▾  ") + title + "  ·  " + group.size()
+                + (collapsed && containsSelected ? "  ✓" : ""), 14, TEXT, true);
+        header.setSingleLine(true);
+        header.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(12), 0, dp(12), 0);
+        header.setBackground(shape(Color.rgb(17, 28, 35), 12));
+        header.setContentDescription((collapsed ? "Развернуть группу " : "Свернуть группу ") + title);
+        header.setOnClickListener(v -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean(key, !collapsed).apply();
+            render();
+        });
+        LinearLayout.LayoutParams headerParams = new LinearLayout.LayoutParams(-1, dp(44));
+        headerParams.bottomMargin = dp(8);
+        list.addView(header, headerParams);
+        if (collapsed) return;
+        for (Profile profile : group) {
             boolean active = profile.id.equals(selectedId);
             SwipeRow row = new SwipeRow(this);
             if (idle) row.setOnSwipe(() -> confirmDelete(profile));
@@ -309,18 +379,22 @@ public final class MainActivity extends Activity {
             TextView name = label(profile.name, 16, TEXT, true);
             name.setSingleLine(true);
             details.addView(name);
-            TextView protocol = label(profile.isAwg() ? "AmneziaWG" : "Xray", 13, MUTED, false);
+            TextView protocol = label((profile.isAwg() ? "AmneziaWG" : "Xray") + (profile.source.isEmpty() ? "" : " · подписка"), 13, MUTED, false);
             details.addView(protocol);
             row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
             TextView marker = label(active ? "✓" : "○", 21, active ? ACCENT : MUTED, false);
             marker.setPadding(dp(12), 0, dp(12), 0);
             row.addView(marker);
-            row.setAlpha(idle || active ? 1f : 0.5f);
+            row.setAlpha(state == Session.BUSY && !active ? 0.5f : 1f);
             row.setOnClickListener(v -> {
-                if (!idle) return;
-                selectedId = profile.id;
-                saveProfiles();
-                render();
+                if (Session.state == Session.BUSY || profile.id.equals(selectedId)) return;
+                if (Session.state == Session.IDLE) {
+                    selectedId = profile.id;
+                    saveProfiles();
+                    render();
+                } else {
+                    switchProfile(profile);
+                }
             });
             TextView menu = label("⋮", 26, MUTED, false);
             menu.setGravity(Gravity.CENTER);
@@ -344,8 +418,12 @@ public final class MainActivity extends Activity {
     private void showSettings() {
         String routing = bypassRussia() ? "Россия напрямую" : "Всё через VPN";
         new AlertDialog.Builder(this).setTitle("Настройки")
-                .setItems(new String[]{"Маршрутизация Xray · " + routing}, (dialog, which) -> {
-                    if (Session.state == Session.IDLE) {
+                .setItems(new String[]{"Маршрутизация Xray · " + routing, "Подписки", "Плитка быстрых настроек"}, (dialog, which) -> {
+                    if (which == 2) {
+                        addQuickTile();
+                    } else if (which == 1) {
+                        showSubscriptions();
+                    } else if (Session.state == Session.IDLE) {
                         showRouting();
                     } else {
                         new AlertDialog.Builder(this).setTitle("Маршрутизация Xray")
@@ -353,6 +431,22 @@ public final class MainActivity extends Activity {
                                 .setPositiveButton("Понятно", null).show();
                     }
                 }).setNegativeButton("Закрыть", null).show();
+    }
+
+    private void addQuickTile() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.app.StatusBarManager manager = getSystemService(android.app.StatusBarManager.class);
+            manager.requestAddTileService(new android.content.ComponentName(this, VpnTileService.class), "VPN",
+                    android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_tile_vpn),
+                    getMainExecutor(), result -> {
+                        if (result != android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
+                                && result != android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
+                            Toast.makeText(this, "Добавьте VPN через изменение быстрых настроек Android", Toast.LENGTH_LONG).show();
+                        }
+                    });
+        } else {
+            Toast.makeText(this, "Откройте изменение быстрых настроек Android и добавьте плитку VPN", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showRouting() {
@@ -436,7 +530,7 @@ public final class MainActivity extends Activity {
 
     private void showAddDialog() {
         new AlertDialog.Builder(this).setTitle("Добавить конфигурацию")
-                .setItems(new String[]{"Вставить ссылку или текст", "Сканировать QR-код", "Открыть файл"}, (dialog, which) -> {
+                .setItems(new String[]{"Вставить ссылку или текст", "Сканировать QR-код", "Открыть файл", "Добавить подписку"}, (dialog, which) -> {
                     if (which == 0) {
                         pasteProfile();
                     } else if (which == 1) {
@@ -446,9 +540,11 @@ public final class MainActivity extends Activity {
                         scanner.setBeepEnabled(false);
                         scanner.setOrientationLocked(false);
                         scanner.initiateScan();
-                    } else {
+                    } else if (which == 2) {
                         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), OPEN_PROFILE);
+                    } else {
+                        pasteSubscription();
                     }
                 }).setNegativeButton("Отмена", null).show();
     }
@@ -474,6 +570,111 @@ public final class MainActivity extends Activity {
         importProfiles(input);
     }
 
+    private void pasteSubscription() {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setHint("https://example.com/subscription");
+        new AlertDialog.Builder(this).setTitle("Добавить подписку").setView(input)
+                .setNegativeButton("Отмена", null).setPositiveButton("Добавить", (dialog, which) -> {
+                    String address = input.getText().toString().trim();
+                    if (address.startsWith("https://") || address.startsWith("http://")) downloadSubscription(address);
+                    else Toast.makeText(this, "Укажите ссылку HTTP или HTTPS", Toast.LENGTH_LONG).show();
+                }).show();
+    }
+
+    private JSONArray subscriptions() {
+        try { return new JSONArray(getPreferences(MODE_PRIVATE).getString("subscriptions", "[]")); }
+        catch (Exception error) { return new JSONArray(); }
+    }
+
+    private void showSubscriptions() {
+        JSONArray saved = subscriptions();
+        if (saved.length() == 0) {
+            new AlertDialog.Builder(this).setTitle("Подписки").setMessage("Подписок пока нет")
+                    .setPositiveButton("Добавить", (d, w) -> pasteSubscription()).setNegativeButton("Закрыть", null).show();
+            return;
+        }
+        String[] names = new String[saved.length()];
+        for (int i = 0; i < saved.length(); i++) {
+            Uri uri = Uri.parse(saved.optString(i));
+            names[i] = (uri.getHost() == null ? "Подписка" : uri.getHost()) + " · " + (i + 1);
+        }
+        new AlertDialog.Builder(this).setTitle("Подписки").setItems(names, (d, which) -> {
+            String address = saved.optString(which);
+            new AlertDialog.Builder(this).setTitle(names[which])
+                    .setItems(new String[]{"Обновить", "Удалить подписку"}, (dialog, action) -> {
+                        if (Session.state != Session.IDLE) {
+                            Toast.makeText(this, "Отключите VPN для изменения подписки", Toast.LENGTH_LONG).show();
+                        } else if (action == 0) downloadSubscription(address);
+                        else new AlertDialog.Builder(this).setMessage("Удалить подписку и её конфигурации?")
+                                .setNegativeButton("Отмена", null).setPositiveButton("Удалить", (x, y) -> {
+                                    if (Session.state != Session.IDLE) return;
+                                    profiles.removeIf(profile -> address.equals(profile.source));
+                                    JSONArray remaining = new JSONArray();
+                                    for (int i = 0; i < saved.length(); i++)
+                                        if (!address.equals(saved.optString(i))) remaining.put(saved.optString(i));
+                                    getPreferences(MODE_PRIVATE).edit().putString("subscriptions", remaining.toString()).apply();
+                                    if (selected() == null) selectedId = profiles.isEmpty() ? "" : profiles.get(0).id;
+                                    saveProfiles(); render();
+                                }).show();
+                    }).setNegativeButton("Отмена", null).show();
+        }).setPositiveButton("Добавить", (d, w) -> pasteSubscription()).setNegativeButton("Закрыть", null).show();
+    }
+
+    private void applySubscription(String address, String content) {
+        try {
+            ArrayList<Profile> incoming = new ArrayList<>();
+            java.util.HashSet<String> keys = new java.util.HashSet<>();
+            String data = content.trim();
+            JSONArray entries = null;
+            if (data.startsWith("{")) entries = new JSONObject(data).optJSONArray("profiles");
+            else if (data.startsWith("[") && !data.startsWith("[Interface]")) entries = new JSONArray(data);
+            if (entries != null) {
+                for (int i = 0; i < entries.length(); i++) {
+                    Object item = entries.get(i);
+                    JSONObject object = item instanceof JSONObject ? (JSONObject) item : null;
+                    String input = object == null ? entries.getString(i) : object.getString("input");
+                    Profile profile = parseProfile(input.trim());
+                    if (object != null && !object.optString("name").trim().isEmpty()) profile.name = object.optString("name").trim();
+                    addSubscriptionProfile(incoming, keys, profile, object == null ? "" : object.optString("id", "").trim());
+                }
+            } else {
+                String[] text = data.startsWith("{") || data.startsWith("[Interface]")
+                        ? new String[]{data} : data.split("\r?\n");
+                for (String entry : text) {
+                    if (!entry.trim().isEmpty() && !entry.trim().startsWith("#"))
+                        addSubscriptionProfile(incoming, keys, parseProfile(entry.trim()), "");
+                }
+            }
+            if (incoming.isEmpty()) throw new IllegalArgumentException();
+            for (Profile profile : incoming) {
+                profile.source = address;
+                for (Profile old : profiles) if (address.equals(old.source) && profile.sourceKey.equals(old.sourceKey)) {
+                    profile.id = old.id; break;
+                }
+            }
+            profiles.removeIf(profile -> address.equals(profile.source));
+            profiles.addAll(incoming);
+            if (selected() == null) selectedId = incoming.get(0).id;
+            JSONArray saved = subscriptions();
+            boolean found = false;
+            for (int i = 0; i < saved.length(); i++) if (address.equals(saved.optString(i))) found = true;
+            if (!found) saved.put(address);
+            getPreferences(MODE_PRIVATE).edit().putString("subscriptions", saved.toString()).apply();
+            saveProfiles(); render();
+            Toast.makeText(this, "Подписка обновлена: " + incoming.size(), Toast.LENGTH_LONG).show();
+        } catch (Exception error) {
+            Toast.makeText(this, "Подписка содержит неверные или неподдерживаемые конфигурации", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void addSubscriptionProfile(ArrayList<Profile> list, java.util.Set<String> keys, Profile profile, String key) {
+        profile.sourceKey = key.isEmpty() ? UUID.nameUUIDFromBytes(profile.input.getBytes(StandardCharsets.UTF_8)).toString() : key;
+        if (!keys.add(profile.sourceKey)) throw new IllegalArgumentException();
+        list.add(profile);
+    }
+
     private void downloadSubscription(String address) {
         Toast.makeText(this, "Загружаем ссылку…", Toast.LENGTH_SHORT).show();
         IMPORT_WORK.execute(() -> {
@@ -494,7 +695,7 @@ public final class MainActivity extends Activity {
                 }
                 String imported = result.trim();
                 if (!imported.startsWith("vless://") && !imported.startsWith("awg://")
-                        && !imported.startsWith("{") && !imported.startsWith("[Interface]")) {
+                        && !imported.startsWith("{") && !imported.startsWith("[")) {
                     try {
                         byte[] decoded = Base64.decode(imported, Base64.DEFAULT);
                         if (decoded.length > MAX_SIZE) throw new IllegalArgumentException();
@@ -508,7 +709,7 @@ public final class MainActivity extends Activity {
                 String content = imported;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    if (Session.state == Session.IDLE) importProfiles(content);
+                    if (Session.state == Session.IDLE) applySubscription(address, content);
                     else Toast.makeText(this, "Отключите VPN, чтобы добавить конфигурацию", Toast.LENGTH_LONG).show();
                 });
             } catch (Exception error) {
@@ -595,13 +796,29 @@ public final class MainActivity extends Activity {
         return new Profile(UUID.randomUUID().toString(), name, input);
     }
 
+    private void switchProfile(Profile next) {
+        Profile old = selected();
+        if (old == null || Session.switching) return;
+        int previous = Session.state;
+        int target = next.isAwg() ? Session.AWG : Session.XRAY;
+        try {
+            String nextConfig = next.isAwg() ? next.input : XrayProfile.config(next.input, bypassRussia());
+            String oldConfig = old.isAwg() ? old.input : XrayProfile.config(old.input, bypassRussia());
+            ProfileSwitcher.start(this, next.id, nextConfig, target, oldConfig, previous);
+        } catch (Exception error) {
+            Toast.makeText(this, "Не удалось открыть конфигурацию", Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void toggle() {
         switch (Session.state) {
             case Session.XRAY -> {
+                Session.desiredEngine = Session.IDLE;
                 Session.report(Session.BUSY, "Отключение…");
                 startService(new Intent(this, XrayService.class).setAction(XrayService.STOP));
             }
             case Session.AWG -> {
+                Session.desiredEngine = Session.IDLE;
                 Session.report(Session.BUSY, "Отключение…");
                 startService(new Intent(this, AwgService.class).setAction(AwgService.STOP));
             }
@@ -621,18 +838,21 @@ public final class MainActivity extends Activity {
         Profile profile = selected();
         if (profile == null) return;
         String input = profile.input;
+        Session.desiredEngine = profile.isAwg() ? Session.AWG : Session.XRAY;
         Session.report(Session.BUSY, "Запуск VPN…");
         if (!profile.isAwg()) {
             try {
-                startForegroundService(new Intent(this, XrayService.class)
+                startForegroundService(new Intent(this, XrayService.class).setAction(XrayService.START)
                         .putExtra("config", XrayProfile.config(input, bypassRussia())));
             } catch (Exception error) {
+                Session.desiredEngine = Session.IDLE;
                 Session.report(Session.IDLE, "Не удалось открыть профиль Xray.");
             }
         } else {
             try {
-                startForegroundService(new Intent(this, AwgService.class).putExtra("config", input));
+                startForegroundService(new Intent(this, AwgService.class).setAction(AwgService.START).putExtra("config", input));
             } catch (Exception error) {
+                Session.desiredEngine = Session.IDLE;
                 Session.report(Session.IDLE, "Не удалось запустить AmneziaWG.");
             }
         }

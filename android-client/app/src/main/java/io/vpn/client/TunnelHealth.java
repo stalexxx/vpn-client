@@ -30,16 +30,16 @@ final class TunnelHealth {
 
     static synchronized void stop(Context context) {
         generation++;
-        ((NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(2);
     }
 
     static synchronized void startXray(Context context, int port, String user, String password) {
         long current = ++generation;
         Session.health(Session.CHECKING, "Проверяем подключение…");
-        WORK.execute(() -> check(context.getApplicationContext(), current, port, user, password, true));
+        WORK.execute(() -> check(context.getApplicationContext(), current, port, user, password, true, null, 0));
     }
 
-    static synchronized void startAwg(Context context, boolean defaultRoute) {
+    static synchronized void startAwg(Context context, boolean defaultRoute,
+                                      java.util.Set<java.net.InetAddress> addresses) {
         long current = ++generation;
         if (!defaultRoute) {
             Session.health(Session.FAILED, "Проверка недоступна: профиль не направляет весь IPv4-трафик в VPN");
@@ -48,31 +48,39 @@ final class TunnelHealth {
         }
         Session.health(Session.CHECKING, "Проверяем подключение…");
         notifyAwg(context, "Проверяем подключение…");
-        WORK.execute(() -> check(context.getApplicationContext(), current, 0, "", "", false));
+        java.util.Set<java.net.InetAddress> expected = new java.util.HashSet<>(addresses);
+        long startupDeadline = android.os.SystemClock.elapsedRealtime() + 20000;
+        WORK.execute(() -> check(context.getApplicationContext(), current, 0, "", "", false, expected, startupDeadline));
     }
 
-    private static void check(Context context, long current, int port, String user, String password, boolean xray) {
+    private static void check(Context context, long current, int port, String user, String password,
+                              boolean xray, java.util.Set<java.net.InetAddress> addresses, long startupDeadline) {
         synchronized (TunnelHealth.class) {
             if (current != generation) return;
         }
         String ip = null;
         try {
-            ip = xray ? viaSocks(port, user, password) : viaVpn(context);
+            ip = xray ? viaSocks(port, user, password) : viaVpn(context, addresses);
         } catch (Exception ignored) {
             // A failed probe is reported without leaking profile details into logs.
         }
         synchronized (TunnelHealth.class) {
             if (current != generation) return;
-            if (ip != null && isIpAddress(ip)) {
+            boolean healthy = ip != null && isIpAddress(ip);
+            boolean starting = !healthy && android.os.SystemClock.elapsedRealtime() < startupDeadline;
+            if (healthy) {
                 Session.health(Session.HEALTHY, "Внешний IP: " + ip);
                 if (xray) XrayService.updateNotification(context, "Подключено · IP " + ip);
                 else notifyAwg(context, "Подключено · IP " + ip);
-            } else {
+            } else if (!starting) {
                 Session.health(Session.FAILED, "Не удалось проверить VPN через ipify. Повторяем…");
                 if (xray) XrayService.updateNotification(context, "Не удалось проверить VPN через ipify");
                 else notifyAwg(context, "Не удалось проверить VPN через ipify");
             }
-            WORK.schedule(() -> check(context, current, port, user, password, xray), 30, TimeUnit.SECONDS);
+            int delay = healthy ? 30 : starting ? 1 : 5;
+            long nextDeadline = healthy ? 0 : startupDeadline;
+            WORK.schedule(() -> check(context, current, port, user, password, xray, addresses, nextDeadline),
+                    delay, TimeUnit.SECONDS);
         }
     }
 
@@ -157,13 +165,20 @@ final class TunnelHealth {
         }
     }
 
-    private static String viaVpn(Context context) throws Exception {
+    private static String viaVpn(Context context, java.util.Set<java.net.InetAddress> addresses) throws Exception {
         ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
         for (Network network : manager.getAllNetworks()) {
             NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
             if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
             if (android.os.Build.VERSION.SDK_INT >= 29
                     && capabilities.getOwnerUid() != android.os.Process.myUid()) continue;
+            android.net.LinkProperties link = manager.getLinkProperties(network);
+            if (link == null || addresses.isEmpty()) continue;
+            java.util.Set<java.net.InetAddress> actual = new java.util.HashSet<>();
+            for (android.net.LinkAddress address : link.getLinkAddresses()) {
+                actual.add(address.getAddress());
+            }
+            if (!actual.containsAll(addresses)) continue;
             HttpURLConnection connection = (HttpURLConnection) network.openConnection(new URL("https://" + HOST + "/"));
             connection.setConnectTimeout(7000);
             connection.setReadTimeout(7000);

@@ -19,18 +19,40 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 public final class XrayService extends VpnService {
+    static final String START = "io.vpn.client.START_XRAY";
     static final String STOP = "io.vpn.client.STOP_XRAY";
+    static final String SWITCH = "io.vpn.client.SWITCH_XRAY";
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private ParcelFileDescriptor tun;
+    private String currentConfig;
+    private int probePort;
+    private String probeUser;
+    private String probePassword;
+
+    @Override public void onCreate() {
+        super.onCreate();
+        Session.enableTileUpdates(this);
+    }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || STOP.equals(intent.getAction())) {
+        if (intent == null) return START_NOT_STICKY;
+        if (STOP.equals(intent.getAction())) {
             TunnelHealth.stop(this);
             WORK.execute(() -> {
                 closeTunnel();
                 Session.report(Session.IDLE, "Отключено");
                 stopSelf(startId);
             });
+            return START_NOT_STICKY;
+        }
+        if (SWITCH.equals(intent.getAction())) {
+            String config = intent.getStringExtra("config");
+            android.os.ResultReceiver receiver = intent.getParcelableExtra("receiver");
+            WORK.execute(() -> switchProfile(config, receiver));
+            return START_NOT_STICKY;
+        }
+        if (!START.equals(intent.getAction())) {
+            // Android binds VPN services with its own action. It must never start a new tunnel.
             return START_NOT_STICKY;
         }
         NotificationManager manager = getSystemService(NotificationManager.class);
@@ -42,6 +64,7 @@ public final class XrayService extends VpnService {
         manager.createNotificationChannel(channel);
         startForeground(1, notification(this, "Проверяем подключение…"));
         String config = intent.getStringExtra("config");
+        android.os.ResultReceiver receiver = intent.getParcelableExtra("receiver");
         WORK.execute(() -> {
             closeTunnel();
             try {
@@ -60,23 +83,61 @@ public final class XrayService extends VpnService {
                         destination.write(buffer, 0, count);
                     }
                 }
-                int probePort;
                 try (ServerSocket socket = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
                     probePort = socket.getLocalPort();
                 }
-                String username = UUID.randomUUID().toString();
-                String password = UUID.randomUUID().toString();
-                String checkedConfig = XrayProfile.withProbe(config, probePort, username, password);
+                probeUser = UUID.randomUUID().toString();
+                probePassword = UUID.randomUUID().toString();
+                String checkedConfig = XrayProfile.withProbe(config, probePort, probeUser, probePassword);
                 Engine.start(checkedConfig, tun.getFd(), geoFile.getParent());
+                currentConfig = checkedConfig;
                 Session.report(Session.XRAY, "Проверяем подключение…");
-                TunnelHealth.startXray(this, probePort, username, password);
+                TunnelHealth.startXray(this, probePort, probeUser, probePassword);
+                if (receiver != null) receiver.send(1, null);
             } catch (Exception | LinkageError error) {
                 closeTunnel();
+                if (!Session.switching) Session.desiredEngine = Session.IDLE;
                 Session.report(Session.IDLE, "Не удалось запустить Xray. Проверьте профиль.");
+                if (receiver != null) receiver.send(0, null);
                 stopSelf(startId);
             }
         });
         return START_NOT_STICKY;
+    }
+
+    private void switchProfile(String config, android.os.ResultReceiver receiver) {
+        if (tun == null || currentConfig == null) {
+            if (receiver != null) receiver.send(0, null);
+            return;
+        }
+        String oldConfig = currentConfig;
+        TunnelHealth.stop(this);
+        try {
+            String checked = XrayProfile.withProbe(config, probePort, probeUser, probePassword);
+            Engine.start(checked, tun.getFd(), getFilesDir().getAbsolutePath());
+            currentConfig = checked;
+            Session.report(Session.XRAY, "Проверяем подключение…");
+            TunnelHealth.startXray(this, probePort, probeUser, probePassword);
+            if (receiver != null) receiver.send(1, null);
+        } catch (Exception | LinkageError error) {
+            boolean restored = false;
+            try {
+                Engine.start(oldConfig, tun.getFd(), getFilesDir().getAbsolutePath());
+                currentConfig = oldConfig;
+                Session.report(Session.XRAY, "Проверяем подключение…");
+                TunnelHealth.startXray(this, probePort, probeUser, probePassword);
+                restored = true;
+            } catch (Exception | LinkageError restoreError) {
+                closeTunnel();
+                Session.report(Session.IDLE, "Не удалось восстановить прежнее соединение");
+                stopSelf();
+            }
+            if (receiver != null) {
+                android.os.Bundle result = new android.os.Bundle();
+                result.putBoolean("restored", restored);
+                receiver.send(0, result);
+            }
+        }
     }
 
     private static Notification notification(Context context, String message) {
@@ -100,6 +161,7 @@ public final class XrayService extends VpnService {
 
     private void closeTunnel() {
         if (tun == null) return;
+        currentConfig = null;
         try {
             Engine.stop();
         } catch (LinkageError ignored) {
