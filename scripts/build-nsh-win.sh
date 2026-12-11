@@ -12,7 +12,12 @@ mkdir -p "$CACHE" "$OUT"
 [ -f "$WINTUN_ZIP" ] || curl -fsSL -o "$WINTUN_ZIP" https://www.wintun.net/builds/wintun-0.14.1.zip
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-nsh package --target windows "$ROOT/native-shell-client" --out "$STAGE/package" --id local.vpn-client.nativeshell --app-version "$VERSION"
+if [ -n "${NSH_WINDOWS_PREBUILT:-}" ]; then
+  mkdir -p "$STAGE/package"
+  cp -R "$NSH_WINDOWS_PREBUILT" "$STAGE/package/VPNClient"
+else
+  nsh package --target windows "$ROOT/native-shell-client" --out "$STAGE/package" --id local.vpn-client.nativeshell --app-version "$VERSION"
+fi
 APP="$STAGE/package/VPNClient"
 [ -f "$APP/VPNClient.exe" ] || { echo "Missing Native Shell Windows executable" >&2; exit 1; }
 mkdir -p "$STAGE/xray" "$STAGE/wintun" "$APP/bin" "$APP/resources"
