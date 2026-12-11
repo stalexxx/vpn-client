@@ -122,9 +122,6 @@ impl Vpn {
         background(move || {
         let result = (|| -> Result<_, String> {
             let mut profiles = Vec::new();
-            for p in vpn_core::list_connectable_profiles()? {
-                profiles.push(serde_json::json!({"kind":"server", "label":format!("{} · {}", p["server_name"].as_str().unwrap_or("Сервер"), p["email"].as_str().unwrap_or("")), "server_id":p["server_id"], "inbound_id":p["inbound_id"], "email":p["email"], "country":p["country"]}));
-            }
             for p in vpn_core::list_imported_profiles()? {
                 profiles.push(serde_json::json!({"kind":"imported", "label":format!("{} · {}", p["host"].as_str().unwrap_or("Импорт"), p["name"].as_str().unwrap_or("")), "id":p["id"], "country":p["country"]}));
             }
@@ -175,12 +172,7 @@ impl Vpn {
                         p["id"].as_str().unwrap_or(""),
                     )
                 } else {
-                    vpn_core::vpn_control::connect_profile_inner(
-                        &Default::default(),
-                        p["server_id"].as_str().unwrap_or(""),
-                        p["inbound_id"].as_u64().unwrap_or(0),
-                        p["email"].as_str().unwrap_or(""),
-                    )
+                    Err("Импортируйте конфигурацию или подписку".into())
                 }
             })();
             result.unwrap_or_else(|e| format!("Ошибка: {e}"))
@@ -232,22 +224,6 @@ impl Vpn {
                     Some("imported") => {
                         vpn_core::delete_imported_profile(p["id"].as_str().unwrap_or(""))?;
                         Ok("Конфигурация удалена".into())
-                    }
-                    Some("server") => {
-                        let server_id = p["server_id"]
-                            .as_str()
-                            .filter(|id| !id.is_empty())
-                            .ok_or("некорректная конфигурация")?;
-                        let inbound_id = p["inbound_id"]
-                            .as_u64()
-                            .filter(|id| *id != 0)
-                            .ok_or("некорректная конфигурация")?;
-                        let email = p["email"]
-                            .as_str()
-                            .filter(|email| !email.is_empty())
-                            .ok_or("некорректная конфигурация")?;
-                        vpn_core::set_profile_pinned(server_id, inbound_id, email, false)?;
-                        Ok("Профиль убран из списка".into())
                     }
                     _ => Err("некорректная конфигурация".into()),
                 }

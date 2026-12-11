@@ -168,7 +168,7 @@ function profileRow(p) {
 }
 function renderProfiles() {
   const list = $('profiles'); list.replaceChildren();
-  if (!profiles.length) { const empty = document.createElement('p'); empty.className='empty-state'; empty.textContent='Отметьте конфигурации в Администрировании или импортируйте ссылку (кнопка «Импорт»).'; list.append(empty); }
+  if (!profiles.length) { const empty = document.createElement('p'); empty.className='empty-state'; empty.textContent='Импортируйте ссылку (кнопка «Импорт»).'; list.append(empty); }
   if (!groups.length) { for (const p of profiles) list.append(profileRow(p)); }
   else {
     const collapsed = collapsedGroups(), home = new Map();
@@ -198,7 +198,7 @@ function importedItem(p, row, client) {
 }
 async function loadProfiles() {
   $('refresh').disabled=true;
-  try { const [servers,imported,userGroups]=await Promise.all([invoke('list_connectable_profiles'),invoke('list_imported_profiles'),invoke('list_profile_groups')]); groups=userGroups; profiles=[...servers,...imported.map(importedRow)]; if (!profiles.some(p=>key(p)===selectedProfileKey)) selectedProfileKey=profiles[0] ? key(profiles[0]) : null; if (selectedProfileKey) localStorage.setItem('vpn.selectedProfile',selectedProfileKey); else localStorage.removeItem('vpn.selectedProfile'); await syncMcpSelection(); renderProfiles(); }
+  try { const [imported,userGroups]=await Promise.all([invoke('list_imported_profiles'),invoke('list_profile_groups')]); groups=userGroups; profiles=imported.map(importedRow); if (!profiles.some(p=>key(p)===selectedProfileKey)) selectedProfileKey=profiles[0] ? key(profiles[0]) : null; if (selectedProfileKey) localStorage.setItem('vpn.selectedProfile',selectedProfileKey); else localStorage.removeItem('vpn.selectedProfile'); await syncMcpSelection(); renderProfiles(); }
   catch(e) { $('profiles').innerHTML=''; const err=document.createElement('p'); err.className='empty-state'; err.textContent=`Не удалось загрузить конфигурации: ${e}`; $('profiles').append(err); }
   finally { $('refresh').disabled=false; }
 }
@@ -230,12 +230,10 @@ async function measurePings() {
 $('measure-pings').addEventListener('click', measurePings);
 $('new-group').addEventListener('click', startNewGroup);
 $('refresh').addEventListener('click',()=>{ loadProfiles(); invoke('probe_now').then(()=>setTimeout(pollProbes,4000)).catch(()=>{}); });
-if (/Windows/.test(navigator.userAgent)) $('open-admin').hidden = true; // administration is macOS-only
-$('open-admin').addEventListener('click',async()=>{ try { await invoke('open_admin'); } catch(e) { $('connection-error').textContent=`Не удалось открыть администрирование: ${e}`; $('connection-error').hidden=false; } });
 let connectedKey=null;
 async function connectSelected(p) {
   $('connection-message').textContent = mode==='tun' ? 'Переключаем профиль…' : 'Подключаем TUN…';
-  const result=p.imported ? await invoke('connect_imported_profile',{id:p.imported_id}) : await invoke('connect_profile',{serverId:p.server_id,inboundId:p.inbound_id,email:p.email});
+  const result=await invoke('connect_imported_profile',{id:p.imported_id});
   mode='tun'; connectedKey=key(p); $('connection-error').hidden=true; $('connection-message').textContent=result;
   showExitIp();
 }

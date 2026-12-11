@@ -3,9 +3,9 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
-Name "VPN Client"
+Name "Legacy VPN Client Tauri"
 OutFile "${OUT}"
-InstallDir "$PROGRAMFILES64\VPN Client"
+InstallDir "$PROGRAMFILES64\Legacy VPN Client Tauri"
 InstallDirRegKey HKLM "Software\VPNClient" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
@@ -13,7 +13,7 @@ SetCompressor /SOLID lzma
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\VPNClient.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Запустить VPN Client"
+!define MUI_FINISHPAGE_RUN_TEXT "Запустить Legacy VPN Client Tauri"
 
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -23,9 +23,9 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "Russian"
 
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "VPN Client"
+VIAddVersionKey "ProductName" "Legacy VPN Client Tauri"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "VPN Client installer"
+VIAddVersionKey "FileDescription" "Legacy VPN Client Tauri installer"
 
 Function StopApp
   nsExec::Exec 'taskkill /F /IM VPNClient.exe'
@@ -33,17 +33,17 @@ Function StopApp
   Sleep 500
 FunctionEnd
 
-Section "VPN Client" SecMain
+Section "Legacy VPN Client Tauri" SecMain
   SetOutPath "$INSTDIR"
   Call StopApp
   File /r "${STAGE}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateDirectory "$SMPROGRAMS\VPN Client"
-  CreateShortcut "$SMPROGRAMS\VPN Client\VPN Client.lnk" "$INSTDIR\VPNClient.exe"
-  CreateShortcut "$SMPROGRAMS\VPN Client\Удалить VPN Client.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\VPN Client.lnk" "$INSTDIR\VPNClient.exe"
+  CreateDirectory "$SMPROGRAMS\Legacy VPN Client Tauri"
+  CreateShortcut "$SMPROGRAMS\Legacy VPN Client Tauri\Legacy VPN Client Tauri.lnk" "$INSTDIR\VPNClient.exe"
+  CreateShortcut "$SMPROGRAMS\Legacy VPN Client Tauri\Удалить Legacy VPN Client Tauri.lnk" "$INSTDIR\Uninstall.exe"
+  CreateShortcut "$DESKTOP\Legacy VPN Client Tauri.lnk" "$INSTDIR\VPNClient.exe"
   WriteRegStr HKLM "Software\VPNClient" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VPNClient" "DisplayName" "VPN Client"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VPNClient" "DisplayName" "Legacy VPN Client Tauri"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VPNClient" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VPNClient" "DisplayIcon" "$INSTDIR\VPNClient.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VPNClient" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -74,8 +74,8 @@ Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM VPNClient.exe'
   nsExec::Exec 'taskkill /F /IM vpnclient-xray.exe'
   Sleep 500
-  Delete "$DESKTOP\VPN Client.lnk"
-  RMDir /r "$SMPROGRAMS\VPN Client"
+  Delete "$DESKTOP\Legacy VPN Client Tauri.lnk"
+  RMDir /r "$SMPROGRAMS\Legacy VPN Client Tauri"
   RMDir /r "$INSTDIR"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VPNClient"
   DeleteRegKey HKLM "Software\VPNClient"

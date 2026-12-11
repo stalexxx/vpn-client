@@ -3074,24 +3074,8 @@ pub fn delete_imported_profile(id: &str) -> Result<(), String> {
         Ok(())
     })
 }
-/// Hysteria 2 needs a VLESS/XHTTP relay to reach its server: prefer a saved-server client, then an imported one.
+/// Find a VLESS/XHTTP relay among imported configurations.
 pub fn imported_relay_link(exclude_id: &str) -> Result<Option<String>, String> {
-    for p in all_connectable_profiles()? {
-        if p["protocol"] == "vless" && p["transport"] == "xhttp" && p["has_local_config"] == true {
-            if let (Some(server), Some(inbound), Some(email)) = (
-                p["server_id"].as_str(),
-                p["inbound_id"].as_u64(),
-                p["email"].as_str(),
-            ) {
-                if let Ok(link) = cached_client_share_link(server, inbound, email) {
-                    // cached_client_share_link also accepts TCP+TLS links; only XHTTP+TLS can be a relay.
-                    if crate::profile::vless_xhttp_config(&link, 10808).is_ok() {
-                        return Ok(Some(link));
-                    }
-                }
-            }
-        }
-    }
     let _guard = IMPORT_LOCK
         .lock()
         .map_err(|_| "Не удалось заблокировать список импортированных конфигураций")?;

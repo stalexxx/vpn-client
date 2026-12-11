@@ -22,8 +22,8 @@ install -m 644 "$ROOT/gpui-client/assets/globe.png" "$STAGE/usr/share/vpn-client
 cat > "$STAGE/usr/share/applications/vpn-client.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=VPN Client
-Comment=VPN Client (TUN)
+Name=Legacy VPN Client GPUI
+Comment=Legacy VPN Client GPUI (TUN)
 Exec=/usr/bin/vpn-gpui
 Icon=vpn-client
 Terminal=false
@@ -39,8 +39,8 @@ Depends: libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0
 Recommends: mesa-vulkan-drivers
 Section: net
 Priority: optional
-Description: VPN Client (GPUI)
- Connects to 3x-ui profiles over a system TUN device.
+Description: Legacy VPN Client GPUI
+ Connects imported configurations over a system TUN device.
  Needs the privileged helper: sudo scripts/install-linux-helper.sh
 EOF
 DEB="$OUT/vpn-client_${VERSION}_amd64.deb"

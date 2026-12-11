@@ -4,7 +4,7 @@ version = "0.4.1"
 edition = "2021"
 
 [workspace]
-members = ["src-tauri", "gpui-client", "admin-topcoat"]
+members = ["src-tauri", "gpui-client"]
 default-members = ["."]
 exclude = ["vendor/xattr"]
 resolver = "2"

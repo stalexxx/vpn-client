@@ -102,7 +102,7 @@ pub fn target_from_link(key: &str, link: &str) -> Option<Target> {
     })
 }
 
-/// Every profile the client can show: imported links and cached server profiles.
+/// Probe imported configurations without reading administration data.
 pub fn probe_targets() -> Result<Vec<Target>, String> {
     let mut targets = Vec::new();
     for item in crate::list_imported_profiles()? {
@@ -112,22 +112,6 @@ pub fn probe_targets() -> Result<Vec<Target>, String> {
         if let Some(t) = crate::imported_share_link(id)
             .ok()
             .and_then(|l| target_from_link(&format!("imported:{id}"), &l))
-        {
-            targets.push(t);
-        }
-    }
-    for p in crate::list_connectable_profiles().unwrap_or_default() {
-        let (Some(server), Some(inbound), Some(email)) = (
-            p["server_id"].as_str(),
-            p["inbound_id"].as_u64(),
-            p["email"].as_str(),
-        ) else {
-            continue;
-        };
-        let key = format!("{server}:{inbound}:{email}");
-        if let Some(t) = crate::cached_client_share_link(server, inbound, email)
-            .ok()
-            .and_then(|l| target_from_link(&key, &l))
         {
             targets.push(t);
         }

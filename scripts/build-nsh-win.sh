@@ -29,18 +29,18 @@ cp "$STAGE/xray/geoip.dat" "$STAGE/xray/geosite.dat" "$APP/resources/"
 cp "$STAGE/xray/LICENSE" "$APP/bin/LICENSE-Xray.txt"
 cp "$STAGE/wintun/wintun/LICENSE.txt" "$APP/bin/LICENSE-Wintun.txt"
 cat > "$APP/README.txt" <<'TXT'
-VPN Client Native Shell для Windows x64
+VPN Client для Windows x64
 
-Распакуйте архив целиком. Запускайте VPNClient.exe от имени администратора:
-Windows запрашивает эти права для создания TUN-адаптера.
+Распакуйте архив целиком и запустите Launch.exe.
+Windows запросит права администратора для создания TUN-адаптера.
 Приложение использует Xray и Wintun из папки bin; не переносите exe отдельно.
 Для Windows доступны импортированные конфигурации и подписки.
 TXT
 makensis -V2 -DOUT="$APP/Launch.exe" "$ROOT/scripts/nsh-launcher.nsi"
-SETUP="$OUT/VPNClientNSH-Setup-$VERSION.msi"
+SETUP="$OUT/VPNClient-Setup-$VERSION.msi"
 wixl -a x64 -D "Version=$VERSION" -D "Stage=$APP" -o "$SETUP" "$ROOT/scripts/nsh-installer.wxs"
 echo "Built $SETUP"
-ARCHIVE="$OUT/VPNClientNSH-Windows-$VERSION.zip"
+ARCHIVE="$OUT/VPNClient-Windows-$VERSION.zip"
 (cd "$STAGE/package" && zip -qr "$STAGE/windows.zip" VPNClient)
 cp "$STAGE/windows.zip" "$ARCHIVE"
 echo "Built $ARCHIVE"

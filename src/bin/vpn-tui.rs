@@ -172,13 +172,7 @@ fn summarize_profiles(
 /// Core listings as TUI rows; `Err` is a display string, never a fatal error.
 fn load_profiles() -> (Vec<Profile>, Option<String>) {
     let mut err = None;
-    let servers = match vpn_core::list_connectable_profiles() {
-        Ok(v) => v,
-        Err(e) => {
-            err = Some(e);
-            Vec::new()
-        }
-    };
+    let servers = Vec::new();
     let imported = match vpn_core::list_imported_profiles() {
         Ok(v) => v,
         Err(e) => {

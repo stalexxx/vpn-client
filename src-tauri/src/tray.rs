@@ -29,10 +29,21 @@ impl TrayStatus {
 
 pub fn install(app: &mut tauri::App) -> tauri::Result<()> {
     let disconnect = MenuItem::with_id(app, "disconnect", "Отключить VPN", true, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", "Открыть VPN Client", true, None::<&str>)?;
-    let admin = MenuItem::with_id(app, "admin", "Администрирование", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Завершить VPN Client", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&disconnect, &show, &admin, &quit])?;
+    let show = MenuItem::with_id(
+        app,
+        "show",
+        "Открыть Legacy VPN Client Tauri",
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        "Завершить Legacy VPN Client Tauri",
+        true,
+        None::<&str>,
+    )?;
+    let menu = Menu::with_items(app, &[&disconnect, &show, &quit])?;
     let connected =
         crate::helper::status().unwrap_or(false) || vpn_core::xray::has_running_process();
     let builder = tauri::tray::TrayIconBuilder::with_id("vpn-status");
@@ -63,9 +74,6 @@ pub fn install(app: &mut tauri::App) -> tauri::Result<()> {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
-            }
-            "admin" => {
-                let _ = crate::open_admin_window(app);
             }
             "quit" => app.exit(0),
             _ => {}

@@ -64,40 +64,10 @@ impl Profile {
     }
 }
 fn profiles() -> Result<Vec<Profile>, String> {
-    let mut p: Vec<_> = vpn_core::list_connectable_profiles()?
+    let p = vpn_core::list_imported_profiles()?
         .into_iter()
-        .map(Profile::Server)
+        .map(Profile::Imported)
         .collect();
-    let host_countries: std::collections::HashMap<String, Option<String>> =
-        vpn_core::hosts::list_hosts()?
-            .into_iter()
-            .map(|host| (host.ssh_target, host.country))
-            .collect();
-    let awg_countries: std::collections::HashMap<String, Option<String>> =
-        vpn_core::amnezia::list_servers()?
-            .into_iter()
-            .map(|server| {
-                let country = server
-                    .country
-                    .or_else(|| host_countries.get(&server.ssh_target).cloned().flatten());
-                (server.id, country)
-            })
-            .collect();
-    p.extend(
-        vpn_core::list_imported_profiles()?
-            .into_iter()
-            .map(|mut item| {
-                if let Some(source) = item["awg_source"].as_str() {
-                    if let Some((server_id, _)) = source.split_once(':') {
-                        if let Some(country) = awg_countries.get(server_id).and_then(Option::as_ref)
-                        {
-                            item["country"] = serde_json::json!(country);
-                        }
-                    }
-                }
-                Profile::Imported(item)
-            }),
-    );
     Ok(p)
 }
 struct Client {
@@ -639,7 +609,7 @@ impl Render for Client {
                     .text_sm()
                     .text_center()
                     .text_color(rgb(MUTED))
-                    .child("Конфигураций пока нет. Добавьте сервер в «Администрировании»."),
+                    .child("Конфигураций пока нет. Импортируйте ссылку."),
             );
         }
         let parked_count = self
@@ -1242,15 +1212,7 @@ impl Render for Client {
                                     this.routing
                                         .update(cx, |routing, cx| routing.open(window, cx));
                                 },
-                            )))
-                            .child(ghost("admin", "Администрирование").on_click(|_, _, _| {
-                                #[cfg(target_os = "macos")]
-                                {
-                                    let _ = std::process::Command::new("open")
-                                        .arg("/Applications/VPNAdmin.app")
-                                        .spawn();
-                                }
-                            })),
+                            ))),
                     ),
             )
             .when(settings_open, |root| root.child(self.routing.clone()))
@@ -1282,7 +1244,7 @@ fn main() {
                 window_min_size: Some(size(px(820.), px(560.))),
                 app_id: Some("vpn-gpui".into()),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("VPN Client".into()),
+                    title: Some("Legacy VPN Client GPUI".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.), px(12.))),
                 }),

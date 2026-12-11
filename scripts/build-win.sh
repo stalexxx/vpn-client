@@ -14,7 +14,7 @@ XRAY_ZIP="${XRAY_ZIP:-$CACHE/xray.zip}"; WINTUN_ZIP="${WINTUN_ZIP:-$CACHE/wintun
 touch "$ROOT/src-tauri/src/main.rs"
 (cd "$ROOT" && cargo build --release --manifest-path src-tauri/Cargo.toml --target "$TARGET" --features tauri/custom-protocol)
 
-NAME="VPNClient-Windows-$VERSION"; STAGE="$ROOT/dist/$NAME"
+NAME="LegacyVPNClient-Tauri-Windows-$VERSION"; STAGE="$ROOT/dist/$NAME"
 rm -rf "$STAGE" "$CACHE/x" "$CACHE/w"; mkdir -p "$STAGE/bin" "$STAGE/resources" "$CACHE/x" "$CACHE/w"
 unzip -q "$XRAY_ZIP" -d "$CACHE/x"; unzip -q "$WINTUN_ZIP" -d "$CACHE/w"
 cp "$ROOT/target/$TARGET/release/vpn-desktop.exe" "$STAGE/VPNClient.exe"
@@ -25,7 +25,7 @@ cp "$CACHE/w/wintun/bin/amd64/wintun.dll" "$STAGE/bin/wintun.dll"
 cp "$CACHE/x/geoip.dat" "$CACHE/x/geosite.dat" "$STAGE/resources/"
 cp "$CACHE/x/LICENSE" "$STAGE/bin/LICENSE-Xray"; cp "$CACHE/w/wintun/LICENSE.txt" "$STAGE/bin/LICENSE-Wintun.txt" 2>/dev/null || cp "$CACHE/w/wintun/LICENSE-Wintun" "$STAGE/bin/LICENSE-Wintun.txt" 2>/dev/null || true
 cat > "$STAGE/README.txt" <<TXT
-VPN Client для Windows $VERSION
+Legacy VPN Client Tauri для Windows $VERSION
 
 Запуск: VPNClient.exe (Windows спросит права администратора: они нужны, чтобы создать TUN-адаптер).
 Подключение: «Импорт» -> вставьте ссылку vless:// или hysteria2:// -> выберите конфигурацию -> «Подключить».
@@ -35,7 +35,7 @@ TXT
 (cd "$ROOT/dist" && rm -f "$NAME.zip" && zip -qr "$NAME.zip" "$NAME")
 
 # Installer (needs `brew install makensis`).
-SETUP="$ROOT/dist/VPNClient-Setup-$VERSION.exe"
+SETUP="$ROOT/dist/LegacyVPNClient-Tauri-Setup-$VERSION.exe"
 makensis -V2 -DVERSION="$VERSION" -DSTAGE="$STAGE" -DOUT="$SETUP" -DICON="$ROOT/src-tauri/icons/icon.ico" "$ROOT/scripts/installer.nsi"
 echo "== $SETUP"; shasum -a 256 "$SETUP"
 echo "== $ROOT/dist/$NAME.zip"; shasum -a 256 "$ROOT/dist/$NAME.zip"

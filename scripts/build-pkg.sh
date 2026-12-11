@@ -43,7 +43,7 @@ else
   APP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-desktop"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
 fi
 
-APP="$STAGE/root/Applications/VPNClient.app"
+APP="$STAGE/root/Applications/LegacyVPNClientTauri.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$OUT"
 cp "$APP_BIN" "$APP/Contents/MacOS/VPNClient"
 cp "$HELPER_BIN" "$APP/Contents/Helpers/vpn-tun-helper"
@@ -78,7 +78,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>CFBundleIdentifier</key>
 	<string>local.vpn-client.app</string>
 	<key>CFBundleName</key>
-	<string>VPN Client</string>
+	<string>Legacy VPN Client Tauri</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -96,7 +96,7 @@ EOF
 codesign --force --sign - "$APP/Contents/Helpers/xray" "$APP/Contents/Helpers/awgsocks" "$APP/Contents/Helpers/vpn-tun-helper" "$APP/Contents/Helpers/vpn-mcp"
 codesign --force --sign - "$APP"
 
-PKG="$OUT/VPNClient-$VERSION.pkg"
+PKG="$OUT/LegacyVPNClient-Tauri-$VERSION.pkg"
 pkgbuild --root "$STAGE/root" --identifier local.vpn-client --version "$VERSION" \
   --install-location / --ownership recommended "$PKG"
 echo "== $PKG"

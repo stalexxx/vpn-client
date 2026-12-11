@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a root-owned macOS installer for the experimental Native Shell client.
+# Build a root-owned macOS installer for the main VPN client.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/dist}"
@@ -18,7 +18,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT" "$STAGE/root/Applications"
 cargo build --release --manifest-path "$ROOT/Cargo.toml" --bin vpn-tun-helper --bin vpn-core
 nsh package --target macos "$ROOT/native-shell-client" --out "$STAGE/nsh-client" --id local.vpn-client.nativeshell --app-version "$VERSION"
-APP="$STAGE/root/Applications/VPNClientNSH.app"
+APP="$STAGE/root/Applications/VPNClient.app"
 ditto "$STAGE/nsh-client/VPNClient.app" "$APP"
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$ROOT/target/release/vpn-tun-helper" "$APP/Contents/Helpers/vpn-tun-helper"
@@ -30,8 +30,10 @@ for db in geoip.dat geosite.dat; do
   if [ -f "$GEO_DIR/$db" ]; then cp "$GEO_DIR/$db" "$APP/Contents/Resources/$db"; fi
 done
 chmod 755 "$APP/Contents/Helpers/"*
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName VPN Client' "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string VPN Client' "$APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName VPN Client' "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string AppIcon' "$APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :CFBundleIconFile AppIcon' "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
-pkgbuild --root "$STAGE/root" --ownership recommended --identifier local.vpn-client.nativeshell.pkg --version "$VERSION" "$OUT/VPNClientNSH-$VERSION.pkg"
-echo "Built $OUT/VPNClientNSH-$VERSION.pkg"
+pkgbuild --root "$STAGE/root" --ownership recommended --identifier local.vpn-client.nativeshell.pkg --version "$VERSION" "$OUT/VPNClient-$VERSION.pkg"
+echo "Built $OUT/VPNClient-$VERSION.pkg"

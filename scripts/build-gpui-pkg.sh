@@ -29,28 +29,25 @@ if [ "${UNIVERSAL:-0}" = 1 ]; then
   [ -x "${XRAY_X86_64:-}" ] || { echo "UNIVERSAL=1 needs XRAY_X86_64" >&2; exit 1; }
   for t in aarch64-apple-darwin x86_64-apple-darwin; do
     (cd "$ROOT" && cargo build --release --target "$t" --bin vpn-tun-helper --bin vpn-core)
-    (cd "$ROOT/src-tauri" && cargo build --release --target "$t" --features tauri/custom-protocol,admin-only)
     (cd "$ROOT/gpui-client" && cargo build --release --target "$t")
   done
   mkdir -p "$STAGE/bin"
-  lipo -create -output "$STAGE/bin/admin" "$ROOT/target/aarch64-apple-darwin/release/vpn-desktop" "$ROOT/target/x86_64-apple-darwin/release/vpn-desktop"
   lipo -create -output "$STAGE/bin/app" "$ROOT/target/aarch64-apple-darwin/release/vpn-gpui" "$ROOT/target/x86_64-apple-darwin/release/vpn-gpui"
   lipo -create -output "$STAGE/bin/helper" "$ROOT/target/aarch64-apple-darwin/release/vpn-tun-helper" "$ROOT/target/x86_64-apple-darwin/release/vpn-tun-helper"
   lipo -create -output "$STAGE/bin/mcp" "$ROOT/target/aarch64-apple-darwin/release/vpn-core" "$ROOT/target/x86_64-apple-darwin/release/vpn-core"
   lipo -create -output "$STAGE/bin/xray" "$XRAY_BIN" "$XRAY_X86_64"
-  ADMIN_BIN="$STAGE/bin/admin"; APP_BIN="$STAGE/bin/app"; HELPER_BIN="$STAGE/bin/helper"; MCP_BIN="$STAGE/bin/mcp"; XRAY_OUT="$STAGE/bin/xray"
+  APP_BIN="$STAGE/bin/app"; HELPER_BIN="$STAGE/bin/helper"; MCP_BIN="$STAGE/bin/mcp"; XRAY_OUT="$STAGE/bin/xray"
 else
   TARGET="${TARGET:-}"
   TARGET_ARGS=(); [ -z "$TARGET" ] || TARGET_ARGS=(--target "$TARGET")
   # ${arr[@]+...} keeps an empty array from tripping `set -u` on bash 3.2 (macOS /bin/bash).
   (cd "$ROOT" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} --bin vpn-tun-helper --bin vpn-core)
-  (cd "$ROOT/src-tauri" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} --features tauri/custom-protocol,admin-only)
   (cd "$ROOT/gpui-client" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"})
   TARGET_DIR="${TARGET:+$TARGET/}"
-  ADMIN_BIN="$ROOT/target/${TARGET_DIR}release/vpn-desktop"; APP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-gpui"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
+  APP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-gpui"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
 fi
 
-APP="$STAGE/root/Applications/VPNClientGPUI.app"
+APP="$STAGE/root/Applications/LegacyVPNClientGPUI.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$OUT"
 cp "$APP_BIN" "$APP/Contents/MacOS/VPNClient"
 cp "$HELPER_BIN" "$APP/Contents/Helpers/vpn-tun-helper"
@@ -86,7 +83,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>CFBundleIdentifier</key>
 	<string>local.vpn-client.gpui</string>
 	<key>CFBundleName</key>
-	<string>VPN Client</string>
+	<string>Legacy VPN Client GPUI</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -101,30 +98,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-ADMIN="$STAGE/root/Applications/VPNAdmin.app"
-mkdir -p "$ADMIN/Contents/MacOS" "$ADMIN/Contents/Resources"
-cp "$ADMIN_BIN" "$ADMIN/Contents/MacOS/VPNAdmin"
-cp "$ROOT/assets/AppIcon.icns" "$ADMIN/Contents/Resources/AppIcon.icns"
-cat > "$ADMIN/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>VPNAdmin</string>
-<key>CFBundleIdentifier</key><string>local.vpn-client.admin</string>
-<key>CFBundleName</key><string>VPN Admin</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>$VERSION</string>
-<key>CFBundleVersion</key><string>$VERSION</string>
-<key>CFBundleIconFile</key><string>AppIcon</string>
-<key>NSHighResolutionCapable</key><true/>
-</dict></plist>
-EOF
-codesign --force --sign - "$ADMIN"
-
 codesign --force --sign - "$APP/Contents/Helpers/xray" "$APP/Contents/Helpers/awgsocks" "$APP/Contents/Helpers/vpn-tun-helper" "$APP/Contents/Helpers/vpn-mcp"
 codesign --force --sign - "$APP"
 
-PKG="$OUT/VPNClient-GPUI-$VERSION.pkg"
+PKG="$OUT/LegacyVPNClient-GPUI-$VERSION.pkg"
 pkgbuild --root "$STAGE/root" --identifier local.vpn-client.gpui-package --version "$VERSION" \
   --install-location / --ownership recommended "$PKG"
 echo "== $PKG"

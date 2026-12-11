@@ -1,5 +1,5 @@
 Unicode true
-Name "VPN Client Native Shell"
+Name "VPN Client"
 OutFile "${OUT}"
 RequestExecutionLevel admin
 SilentInstall silent

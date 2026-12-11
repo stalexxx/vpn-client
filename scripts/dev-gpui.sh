@@ -9,7 +9,7 @@ cd "$ROOT"
 proc=""
 stop() { if [ -n "$proc" ]; then kill "$proc" 2>/dev/null || true; wait "$proc" 2>/dev/null || true; fi; }
 trap 'stop; exit 0' INT TERM EXIT
-snapshot() { find gpui-client/src src ui -type f -exec stat -f '%m %N' {} \; 2>/dev/null; cat gpui-client/Cargo.toml; cat Cargo.toml; cat src-tauri/tauri.admin.conf.json; }
+snapshot() { find gpui-client/src src ui -type f -exec stat -f '%m %N' {} \; 2>/dev/null; cat gpui-client/Cargo.toml; cat Cargo.toml; }
 while true; do
   before="$(snapshot | shasum -a 256 | cut -d' ' -f1)"
   if ! cargo build --manifest-path gpui-client/Cargo.toml; then echo 'Build failed; waiting for another source change.'; fi
