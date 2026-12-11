@@ -626,5 +626,6 @@ pub mod profile;
 #[cfg(unix)]
 pub mod proxy;
 pub mod subscription;
+pub mod traffic;
 #[cfg(unix)]
 pub mod xray;

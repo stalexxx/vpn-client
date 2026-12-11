@@ -1,5 +1,6 @@
 Unicode true
 Name "VPN Client"
+Icon "${ICON}"
 OutFile "${OUT}"
 RequestExecutionLevel admin
 SilentInstall silent
