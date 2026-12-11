@@ -8,11 +8,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use vpn_core::PinnedProfile;
 
 #[derive(Default)]
 pub struct State {
-    pub selected: Mutex<Option<PinnedProfile>>,
+    pub selected: Mutex<Option<String>>,
     pub operation: Mutex<()>,
 }
 pub fn start(state: Arc<State>) -> Result<(), String> {
@@ -71,38 +70,9 @@ fn handle(mut stream: UnixStream, state: Arc<State>) {
                 .map_err(|_| "Управление VPN недоступно")?;
             match req["action"].as_str() {
                 Some("connect") => {
-                    let requested = req
-                        .get("profile")
-                        .map(|v| {
-                            serde_json::from_value::<PinnedProfile>(v.clone())
-                                .map_err(|_| "Некорректная конфигурация".to_owned())
-                        })
-                        .transpose()?;
-                    let profile = requested
-                        .clone()
-                        .or(state
-                            .selected
-                            .lock()
-                            .map_err(|_| "Выбор недоступен")?
-                            .clone())
-                        .ok_or("Выберите конфигурацию в приложении")?;
-                    if !vpn_core::list_connectable_profiles()?.iter().any(|p| {
-                        p["server_id"] == profile.server_id
-                            && p["inbound_id"] == profile.inbound_id
-                            && p["email"] == profile.email
-                    }) {
-                        return Err("Конфигурация недоступна".into());
-                    }
-                    if requested.is_some() {
-                        *state.selected.lock().map_err(|_| "Выбор недоступен")? =
-                            Some(profile.clone());
-                    }
-                    vpn_core::vpn_control::connect_profile_inner(
-                        &Default::default(),
-                        &profile.server_id,
-                        profile.inbound_id,
-                        &profile.email,
-                    )
+                    let id = state.selected.lock().map_err(|_| "Выбор недоступен")?
+                        .clone().ok_or("Выберите конфигурацию в приложении")?;
+                    vpn_core::vpn_control::connect_imported_inner(&Default::default(), &id)
                 }
                 Some("disconnect") => vpn_core::vpn_control::stop_vpn_inner(&Default::default())
                     .map(|_| "VPN отключён.".to_owned()),

@@ -367,24 +367,12 @@ async fn connect_imported_profile(app: tauri::AppHandle, id: String) -> Result<S
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn connect_profile() -> Result<String, String> {
-    Err("В Windows-версии доступны только импортированные конфигурации.".into())
-}
-#[tauri::command]
-fn list_connectable_profiles() -> Vec<Value> {
-    Vec::new()
-}
-#[tauri::command]
 fn select_mcp_profile(_profile: Option<Value>) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
 fn get_mcp_profile() -> Option<Value> {
     None
-}
-#[tauri::command]
-fn open_admin() -> Result<(), String> {
-    Err("Администрирование недоступно в Windows-версии.".into())
 }
 #[tauri::command]
 async fn import_profiles(text: String, name: Option<String>) -> Result<Vec<Value>, String> {
@@ -507,11 +495,8 @@ pub fn main() {
             build_info,
             xray_stop,
             connect_imported_profile,
-            connect_profile,
-            list_connectable_profiles,
             select_mcp_profile,
             get_mcp_profile,
-            open_admin,
             import_profiles,
             list_imported_profiles,
             rename_imported_profile,

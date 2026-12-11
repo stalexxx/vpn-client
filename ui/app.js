@@ -26,7 +26,7 @@ async function pollStats() {
 setInterval(pollStats, 1500);
 function key(p) { return p.imported ? `imported:${p.imported_id}` : `${p.server_id}:${p.inbound_id}:${p.email}`; }
 const importedRow = i => ({imported:true, imported_id:i.id, server_id:'imported', inbound_id:0, email:i.name, host:i.host, transport:i.transport, insecure:i.insecure, server_name:'Импорт', country:null, protocol:'vless', enabled:true, inbound_enabled:true, has_local_config:true});
-async function syncMcpSelection() { const p=profiles.find(p=>key(p)===selectedProfileKey); await invoke('select_mcp_profile',{profile:p && !p.imported ? {server_id:p.server_id,inbound_id:p.inbound_id,email:p.email} : null}); }
+async function syncMcpSelection() { const p=profiles.find(p=>key(p)===selectedProfileKey); await invoke('select_mcp_profile',{profile:p ? p.imported_id : null}); }
 function connectionState(value) {
   mode = value; const connected = mode !== 'off';
   $('connection-state').dataset.state = connected ? 'on' : 'off';

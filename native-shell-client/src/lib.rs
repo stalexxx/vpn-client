@@ -96,11 +96,8 @@ impl Vpn {
                 Ok(p) => p,
                 Err(e) => return format!("Ошибка: {e}"),
             };
-            let selected = if p["kind"] == "server" {
-                match serde_json::from_value::<vpn_core::PinnedProfile>(p) {
-                    Ok(profile) => Some(profile),
-                    Err(e) => return format!("Ошибка выбора профиля: {e}"),
-                }
+            let selected = if p["kind"] == "imported" {
+                p["id"].as_str().map(str::to_owned)
             } else {
                 None
             };

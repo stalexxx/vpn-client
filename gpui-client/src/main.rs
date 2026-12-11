@@ -19,17 +19,11 @@ use std::{
 
 #[derive(Clone)]
 enum Profile {
-    Server(serde_json::Value),
     Imported(serde_json::Value),
 }
 impl Profile {
     fn label(&self) -> String {
         match self {
-            Self::Server(p) => format!(
-                "{} · {}",
-                p["server_name"].as_str().unwrap_or("Сервер"),
-                p["email"].as_str().unwrap_or("")
-            ),
             Self::Imported(p) => format!(
                 "{} · {}",
                 p["host"].as_str().unwrap_or("Импорт"),
@@ -39,23 +33,11 @@ impl Profile {
     }
     fn key(&self) -> String {
         match self {
-            Self::Server(p) => format!(
-                "{}:{}:{}",
-                p["server_id"].as_str().unwrap_or(""),
-                p["inbound_id"].as_u64().unwrap_or(0),
-                p["email"].as_str().unwrap_or("")
-            ),
             Self::Imported(p) => format!("imported:{}", p["id"].as_str().unwrap_or("")),
         }
     }
     fn connect(&self) -> Result<String, String> {
         match self {
-            Self::Server(p) => vpn_core::vpn_control::connect_profile_inner(
-                &Default::default(),
-                p["server_id"].as_str().unwrap_or(""),
-                p["inbound_id"].as_u64().unwrap_or(0),
-                p["email"].as_str().unwrap_or(""),
-            ),
             Self::Imported(p) => vpn_core::vpn_control::connect_imported_inner(
                 &Default::default(),
                 p["id"].as_str().unwrap_or(""),
@@ -115,8 +97,8 @@ impl Client {
         let profiles = profiles().unwrap_or_default();
         let first = profiles.iter().find(|p| !parked.contains(&p.key()));
         let selected = first.map(Profile::key);
-        if let Some(Profile::Server(p)) = first {
-            *control.selected.lock().unwrap() = serde_json::from_value(p.clone()).ok();
+        if let Some(Profile::Imported(p)) = first {
+            *control.selected.lock().unwrap() = p["id"].as_str().map(str::to_owned);
         }
         let generation = Arc::new(AtomicU64::new(0));
         let stats = stats::start(status.clone(), generation.clone());
@@ -298,7 +280,7 @@ impl Client {
     fn choose(&mut self, profile: Option<Profile>) {
         self.selected = profile.as_ref().map(Profile::key);
         *self.control.selected.lock().unwrap() = match profile {
-            Some(Profile::Server(p)) => serde_json::from_value(p).ok(),
+            Some(Profile::Imported(p)) => p["id"].as_str().map(str::to_owned),
             _ => None,
         };
     }
@@ -383,21 +365,18 @@ const ERR: u32 = 0xff8080;
 impl Profile {
     fn title(&self) -> String {
         match self {
-            Self::Server(p) => p["server_name"].as_str().unwrap_or("Сервер"),
             Self::Imported(p) => p["host"].as_str().unwrap_or("Импорт"),
         }
         .to_string()
     }
     fn subtitle(&self) -> String {
         match self {
-            Self::Server(p) => p["email"].as_str().unwrap_or(""),
             Self::Imported(p) => p["name"].as_str().unwrap_or(""),
         }
         .to_string()
     }
     fn flag(&self) -> Option<String> {
         let code = match self {
-            Self::Server(p) => p["country"].as_str(),
             Self::Imported(p) => p["country"].as_str(),
         }?;
         let mut chars = code.chars();
@@ -661,11 +640,8 @@ impl Render for Client {
                 let subtitle = p.subtitle();
                 let flag = p.flag();
                 let park_key = key.clone();
-                let imported_id = if let Profile::Imported(item) = p {
-                    item["id"].as_str().map(str::to_owned)
-                } else {
-                    None
-                };
+                let Profile::Imported(item) = p;
+                let imported_id = item["id"].as_str().map(str::to_owned);
                 let armed = self
                     .armed_delete
                     .as_deref()
@@ -822,8 +798,7 @@ impl Render for Client {
                             let changed = this.selected.as_ref() != Some(&key);
                             this.selected = Some(key.clone());
                             *this.control.selected.lock().unwrap() = match &profile {
-                                Profile::Server(p) => serde_json::from_value(p.clone()).ok(),
-                                Profile::Imported(_) => None,
+                                Profile::Imported(p) => p["id"].as_str().map(str::to_owned),
                             };
                             let connected_now = *this.status.lock().unwrap() == Some(true);
                             if changed && connected_now {

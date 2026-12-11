@@ -97,61 +97,21 @@ struct Snapshot {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ProfileTarget {
-    Server {
-        server_id: String,
-        inbound_id: u64,
-        email: String,
-    },
-    Imported {
-        id: String,
-    },
+    Imported { id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Profile {
-    /// `srv:<server_id>:<inbound_id>:<email>` or `imported:<id>`.
+    /// `imported:<id>`.
     key: String,
     title: String,
     detail: String,
     target: ProfileTarget,
 }
 
-/// Server profiles first, then imported ones (awg://, vless://, hysteria2://).
-/// Pure mapping over the core listings, so it is unit-testable.
-fn summarize_profiles(
-    servers: &[serde_json::Value],
-    imported: &[serde_json::Value],
-) -> Vec<Profile> {
+/// Convert imported profiles into display rows.
+fn summarize_profiles(imported: &[serde_json::Value]) -> Vec<Profile> {
     let mut out = Vec::new();
-    for p in servers {
-        let (Some(server_id), Some(inbound_id), Some(email)) = (
-            p["server_id"].as_str(),
-            p["inbound_id"].as_u64(),
-            p["email"].as_str(),
-        ) else {
-            continue;
-        };
-        out.push(Profile {
-            key: format!("srv:{server_id}:{inbound_id}:{email}"),
-            title: format!(
-                "{} · {} ({})",
-                email,
-                p["inbound_name"].as_str().unwrap_or("Подключение"),
-                p["server_name"].as_str().unwrap_or(""),
-            ),
-            detail: format!(
-                "{} · {} · порт {}",
-                p["protocol"].as_str().unwrap_or("?"),
-                p["transport"].as_str().unwrap_or("?"),
-                p["port"].as_u64().unwrap_or(0),
-            ),
-            target: ProfileTarget::Server {
-                server_id: server_id.to_owned(),
-                inbound_id,
-                email: email.to_owned(),
-            },
-        });
-    }
     for p in imported {
         let Some(id) = p["id"].as_str() else { continue };
         out.push(Profile {
@@ -172,7 +132,6 @@ fn summarize_profiles(
 /// Core listings as TUI rows; `Err` is a display string, never a fatal error.
 fn load_profiles() -> (Vec<Profile>, Option<String>) {
     let mut err = None;
-    let servers = Vec::new();
     let imported = match vpn_core::list_imported_profiles() {
         Ok(v) => v,
         Err(e) => {
@@ -180,16 +139,11 @@ fn load_profiles() -> (Vec<Profile>, Option<String>) {
             Vec::new()
         }
     };
-    (summarize_profiles(&servers, &imported), err)
+    (summarize_profiles(&imported), err)
 }
 
 fn connect_profile(state: &vpn_core::xray::XrayState, profile: &Profile) -> Result<String, String> {
     match &profile.target {
-        ProfileTarget::Server {
-            server_id,
-            inbound_id,
-            email,
-        } => vpn_core::vpn_control::connect_profile_inner(state, server_id, *inbound_id, email),
         ProfileTarget::Imported { id } => vpn_core::vpn_control::connect_imported_inner(state, id),
     }
 }
@@ -745,30 +699,19 @@ mod tests {
         assert!(parse_args(&argv).is_err());
     }
     #[test]
-    fn profiles_list_servers_then_imported() {
-        let servers = vec![
-            serde_json::json!({"server_id":"s1","inbound_id":3,"email":"me@example.com","inbound_name":"XHTTP","server_name":"de","protocol":"vless","transport":"xhttp","port":443}),
-            serde_json::json!({"server_id":"s1","email":"broken"}),
-        ];
+    fn profiles_list_imported() {
         let imported = vec![
             serde_json::json!({"id":"abc","name":"amnezia","host":"82.38.66.80","port":43506,"transport":"awg"}),
         ];
-        let got = summarize_profiles(&servers, &imported);
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[0].key, "srv:s1:3:me@example.com");
-        assert_eq!(got[0].title, "me@example.com · XHTTP (de)");
-        assert!(matches!(
-            got[0].target,
-            ProfileTarget::Server { inbound_id: 3, .. }
-        ));
-        assert_eq!(got[1].key, "imported:abc");
-        assert_eq!(got[1].title, "amnezia");
-        assert_eq!(got[1].detail, "awg · 82.38.66.80:43506");
+        let got = summarize_profiles(&imported);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].key, "imported:abc");
+        assert_eq!(got[0].detail, "awg · 82.38.66.80:43506");
     }
 
     #[test]
     fn profiles_empty_without_listings() {
-        assert!(summarize_profiles(&[], &[]).is_empty());
+        assert!(summarize_profiles(&[]).is_empty());
     }
 
     #[test]
