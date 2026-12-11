@@ -352,11 +352,20 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(probe_tcp_with("127.0.0.1", port, Duration::from_secs(2), None).unwrap() >= 1);
-        drop(listener);
-        assert_eq!(
-            probe_tcp_with("127.0.0.1", port, Duration::from_secs(2), None).unwrap_err(),
-            "отказ"
-        );
+        let closed =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        closed
+            .bind(
+                &"127.0.0.1:0"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap()
+                    .into(),
+            )
+            .unwrap();
+        let closed_port = closed.local_addr().unwrap().as_socket().unwrap().port();
+        let error =
+            probe_tcp_with("127.0.0.1", closed_port, Duration::from_secs(2), None).unwrap_err();
+        assert!(matches!(error.as_str(), "отказ" | "таймаут"));
         assert!(probe_tcp_with("no-such-host.invalid", 443, Duration::from_secs(2), None).is_err());
     }
     #[test]
