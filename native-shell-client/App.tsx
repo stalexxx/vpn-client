@@ -205,7 +205,7 @@ function App() {
               <View style={{ flex: 1, gap: 3 }}><Text style={{ color: "#f1f5ff", fontSize: 15 }}>{flag(p.country)} {p.label.split(" · ")[0]}</Text><Text style={{ color: "#9baec8", fontSize: 12 }}>{p.label.split(" · ").slice(1).join(" · ")}</Text></View>
             </View>
             <Text style={{ color: probeResults()[key(p)]?.udp ? "#95a8bf" : probeResults()[key(p)]?.ms == null ? "#ff858e" : probeResults()[key(p)].ms! < 150 ? "#62d6a0" : probeResults()[key(p)].ms! < 400 ? "#f4b860" : "#ff858e", fontSize: 12 }}>{!probeResults()[key(p)] ? "Проверка…" : probeResults()[key(p)].udp ? "● UDP" : probeResults()[key(p)].ms == null ? "● Недоступен" : `● ${probeResults()[key(p)].ms} мс`}</Text>
-            {p.kind === "imported" && <View role="button" onPress={() => { if (armed() === key(p)) { void run(async () => { message.set(await Vpn.deleteProfile(p.id || "")); armed.set(""); await refreshProfiles(); }); } else armed.set(key(p)); }}><Text style={{ color: armed() === key(p) ? "#ff858e" : "#96a5b4" }}>{armed() === key(p) ? "Точно?" : "×"}</Text></View>}
+            <View role="button" onPress={() => { if (armed() === key(p)) { void run(async () => { message.set(await Vpn.deleteProfile(JSON.stringify(p))); armed.set(""); await refreshProfiles(); }); } else armed.set(key(p)); }}><Text style={{ color: armed() === key(p) ? "#ff858e" : "#96a5b4" }}>{armed() === key(p) ? (p.kind === "server" ? "Убрать?" : "Точно?") : "×"}</Text></View>
           </View>)}
           {profiles().length === 0 && <Text style={{ color: "#a8c6e8" }}>Нет доступных профилей</Text>}
         </View></Scroll>
@@ -228,7 +228,6 @@ function App() {
       <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>
       <Button label="Импорт из буфера" press={() => { void importClipboard(); }} />
       <Button label="Подписки" press={() => { page.set("subscriptions"); void refreshSubscriptions(); }} />
-      <Button label="Админка" press={() => { const result = Vpn.openAdmin(); if (result) message.set(result); }} />
       <Button label="Настройки" press={() => { void openSettings(); }} />
     </View>;
   }

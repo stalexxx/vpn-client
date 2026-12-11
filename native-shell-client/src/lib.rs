@@ -208,12 +208,37 @@ impl Vpn {
         })
         .await
     }
-    /// Delete an imported profile.
-    pub async fn delete_profile(id: String) -> String {
+    /// Remove a profile from the client list: imported profiles are deleted, server profiles are unpinned and stay on the panel.
+    pub async fn delete_profile(profile: String) -> String {
         background(move || {
-            vpn_core::delete_imported_profile(&id)
-                .map(|_| "Профиль удалён".into())
-                .unwrap_or_else(|e| format!("Ошибка: {e}"))
+            let result = (|| -> Result<String, String> {
+                let p: serde_json::Value =
+                    serde_json::from_str(&profile).map_err(|e| e.to_string())?;
+                match p["kind"].as_str() {
+                    Some("imported") => {
+                        vpn_core::delete_imported_profile(p["id"].as_str().unwrap_or(""))?;
+                        Ok("Конфигурация удалена".into())
+                    }
+                    Some("server") => {
+                        let server_id = p["server_id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or("некорректная конфигурация")?;
+                        let inbound_id = p["inbound_id"]
+                            .as_u64()
+                            .filter(|id| *id != 0)
+                            .ok_or("некорректная конфигурация")?;
+                        let email = p["email"]
+                            .as_str()
+                            .filter(|email| !email.is_empty())
+                            .ok_or("некорректная конфигурация")?;
+                        vpn_core::set_profile_pinned(server_id, inbound_id, email, false)?;
+                        Ok("Профиль убран из списка".into())
+                    }
+                    _ => Err("некорректная конфигурация".into()),
+                }
+            })();
+            result.unwrap_or_else(|e| format!("Ошибка: {e}"))
         })
         .await
     }
@@ -281,24 +306,6 @@ impl Vpn {
         .await
     }
 
-    /// Open the separately installed VPN Admin app on macOS.
-    pub fn open_admin() -> String {
-        #[cfg(target_os = "macos")]
-        {
-            match std::process::Command::new("open")
-                .args(["-b", "local.vpn-admin.nativeshell"])
-                .status()
-            {
-                Ok(status) if status.success() => String::new(),
-                Ok(_) => "Не удалось открыть VPN Admin. Проверьте, что приложение установлено.".into(),
-                Err(error) => format!("Не удалось запустить VPN Admin: {error}"),
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            "Запуск админки из клиента пока поддерживается на macOS.".into()
-        }
-    }
 }
 
 // A browser cannot inspect or control the host machine's VPN. Keep the same
@@ -335,7 +342,7 @@ impl Vpn {
     /// Profile imports require the installed native client.
     pub async fn import(_text: String) -> String { "Импорт доступен только в установленном клиенте".into() }
     /// Profile management requires the installed native client.
-    pub async fn delete_profile(_id: String) -> String { "Управление профилями доступно только в установленном клиенте".into() }
+    pub async fn delete_profile(_profile: String) -> String { "Управление профилями доступно только в установленном клиенте".into() }
     /// Return an empty subscription list for the browser UI.
     pub async fn subscriptions() -> String { "{\"subscriptions\":[]}".into() }
     /// Subscription management requires the installed native client.
@@ -346,6 +353,4 @@ impl Vpn {
     pub async fn save_settings(_settings: String, _log: String) -> String { "Настройки сохраняются в установленном клиенте".into() }
     /// Traffic counters are unavailable in a browser.
     pub async fn stats() -> String { "null".into() }
-    /// Admin app launching is available only from the native client.
-    pub fn open_admin() -> String { "Запуск админки доступен только из установленного клиента".into() }
 }

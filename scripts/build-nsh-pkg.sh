@@ -18,11 +18,6 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT" "$STAGE/root/Applications"
 cargo build --release --manifest-path "$ROOT/Cargo.toml" --bin vpn-tun-helper --bin vpn-core
 nsh package --target macos "$ROOT/native-shell-client" --out "$STAGE/nsh-client" --id local.vpn-client.nativeshell --app-version "$VERSION"
-nsh package --target macos "$ROOT/native-shell-admin" --out "$STAGE/nsh-admin" --id local.vpn-admin.nativeshell --app-version "$VERSION"
-ADMIN_APP="$STAGE/root/Applications/VPNAdmin.app"
-ditto "$STAGE/nsh-admin/VPN Admin.app" "$ADMIN_APP"
-codesign --force --deep --sign - "$ADMIN_APP"
-codesign --verify --deep --strict "$ADMIN_APP"
 APP="$STAGE/root/Applications/VPNClientNSH.app"
 ditto "$STAGE/nsh-client/VPNClient.app" "$APP"
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources"

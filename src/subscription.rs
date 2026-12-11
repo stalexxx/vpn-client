@@ -48,9 +48,18 @@ pub fn fetch_subscription(url: &str) -> Result<String, String> {
 
 /// Like `fetch_subscription`, also returning the decoded `profile-title` header when the server sends one.
 fn fetch_subscription_with_title(url: &str) -> Result<(String, Option<String>), String> {
+    let (body, title) = fetch_with_user_agent(url, SUBSCRIPTION_USER_AGENT)?;
+    if body.trim_start().starts_with('[') || body.trim_start().starts_with('{') {
+        let (fallback, fallback_title) = fetch_with_user_agent(url, "vpn-client/1.0")?;
+        return Ok((decode_subscription(&fallback)?, fallback_title.or(title)));
+    }
+    Ok((decode_subscription(&body)?, title))
+}
+
+fn fetch_with_user_agent(url: &str, user_agent: &str) -> Result<(String, Option<String>), String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(SUBSCRIPTION_TIMEOUT)
-        .user_agent(SUBSCRIPTION_USER_AGENT)
+        .user_agent(user_agent)
         .https_only(true)
         .build()
         .map_err(|_| "Не удалось подготовить загрузку подписки".to_owned())?;
@@ -78,7 +87,7 @@ fn fetch_subscription_with_title(url: &str) -> Result<(String, Option<String>), 
         .and_then(profile_title);
     let bytes = read_limited(response, MAX_SUBSCRIPTION_BYTES)?;
     let text = String::from_utf8(bytes).map_err(|_| "Подписка не в кодировке UTF-8".to_owned())?;
-    Ok((decode_subscription(&text)?, title))
+    Ok((text, title))
 }
 
 /// The `profile-title` header is plain text, or `base64:<text>` when the name is not ASCII.
