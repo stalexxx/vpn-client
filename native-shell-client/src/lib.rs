@@ -1,6 +1,8 @@
 use nsh_core::prelude::*;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 mod control;
+#[cfg(windows)]
+mod windows;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::sync::{Arc, OnceLock};
 
@@ -133,6 +135,9 @@ impl Vpn {
         }).await
     }
     pub async fn status() -> String {
+        #[cfg(windows)]
+        { return if windows::status() { "Подключено" } else { "Отключено" }.into(); }
+        #[cfg(unix)]
         background(move || match vpn_core::helper::status() {
             Ok(true) => {
                 vpn_core::probe::set_tunnel_up(true);
@@ -159,6 +164,11 @@ impl Vpn {
                     .map_err(|_| "Управление VPN недоступно")?;
                 let p: serde_json::Value =
                     serde_json::from_str(&profile).map_err(|e| e.to_string())?;
+                #[cfg(windows)]
+                { return if p["kind"] == "imported" {
+                    windows::connect(p["id"].as_str().unwrap_or(""))
+                } else { Err("В Windows доступны только импортированные конфигурации".into()) }; }
+                #[cfg(unix)]
                 if p["kind"] == "imported" {
                     vpn_core::vpn_control::connect_imported_inner(
                         &Default::default(),
@@ -184,7 +194,11 @@ impl Vpn {
                 Ok(lock) => lock,
                 Err(_) => return "Ошибка: управление VPN недоступно".into(),
             };
-            match vpn_core::vpn_control::stop_vpn_inner(&Default::default()) {
+            #[cfg(unix)]
+            let result = vpn_core::vpn_control::stop_vpn_inner(&Default::default());
+            #[cfg(windows)]
+            let result = windows::disconnect();
+            match result {
                 Ok(()) => "Отключено".into(),
                 Err(e) => format!("Ошибка: {e}"),
             }
@@ -274,7 +288,11 @@ impl Vpn {
     pub async fn settings() -> String {
         background(move || match vpn_core::read_bypass() {
             Ok(bypass) => {
-                serde_json::json!({"bypass": bypass, "log": vpn_core::helper::log_level().ok()})
+                #[cfg(unix)]
+                let log = vpn_core::helper::log_level().ok();
+                #[cfg(windows)]
+                let log = Some(windows::log_level());
+                serde_json::json!({"bypass": bypass, "log": log})
                     .to_string()
             }
             Err(e) => serde_json::json!({"error": e}).to_string(),
@@ -289,7 +307,10 @@ impl Vpn {
                     serde_json::from_str(&settings).map_err(|e| e.to_string())?;
                 vpn_core::write_bypass(bypass.validated()?)?;
                 if log == "info" || log == "warning" {
+                    #[cfg(unix)]
                     vpn_core::helper::set_log_level(&log)?;
+                    #[cfg(windows)]
+                    windows::set_log_level(&log)?;
                 }
                 Ok("Настройки сохранены; применятся при следующем подключении".into())
             })();
@@ -299,6 +320,9 @@ impl Vpn {
     }
     /// Read helper counters.
     pub async fn stats() -> String {
+        #[cfg(windows)]
+        { return "null".into(); }
+        #[cfg(unix)]
         background(move || match vpn_core::helper::stats() {
             Ok(v) => v.to_string(),
             Err(_) => "null".into(),
