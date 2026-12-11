@@ -90,6 +90,7 @@
     <string name="subscription_locked">Отключите VPN для изменения подписки</string>
     <string name="delete_subscription_message">Удалить подписку и её конфигурации?</string>
     <string name="subscription_invalid">Подписка содержит неверные или неподдерживаемые конфигурации</string>
+    <string name="subscription_unsupported_skipped">Пропущено неподдерживаемых протоколов: %1$d.</string>
     <string name="loading_link">Загружаем ссылку…</string>
     <string name="load_failed">Не удалось загрузить ссылку</string>
     <string name="profile_too_large">Укажите профиль размером до 256 КБ</string>

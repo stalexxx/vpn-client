@@ -86,6 +86,7 @@
     <string name="subscription_locked">Disconnect the VPN to change the subscription</string>
     <string name="delete_subscription_message">Delete the subscription and its configurations?</string>
     <string name="subscription_invalid">The subscription contains invalid or unsupported configurations</string>
+    <string name="subscription_unsupported_skipped">Unsupported protocols skipped: %1$d.</string>
     <string name="loading_link">Loading the link…</string>
     <string name="load_failed">Could not load the link</string>
     <string name="profile_too_large">Provide a profile up to 256 KB</string>

@@ -664,6 +664,7 @@ public final class MainActivity extends Activity {
         try {
             ArrayList<Profile> incoming = new ArrayList<>();
             java.util.HashSet<String> keys = new java.util.HashSet<>();
+            int unsupported = 0;
             String data = content.trim();
             JSONArray entries = null;
             if (data.startsWith("{")) entries = new JSONObject(data).optJSONArray("profiles");
@@ -673,6 +674,7 @@ public final class MainActivity extends Activity {
                     Object item = entries.get(i);
                     JSONObject object = item instanceof JSONObject ? (JSONObject) item : null;
                     String input = object == null ? entries.getString(i) : object.getString("input");
+                    if (unsupportedSubscriptionLink(input)) { unsupported++; continue; }
                     Profile profile = parseProfile(input.trim());
                     if (object != null && !object.optString("name").trim().isEmpty()) profile.name = object.optString("name").trim();
                     addSubscriptionProfile(incoming, keys, profile, object == null ? "" : object.optString("id", "").trim());
@@ -681,8 +683,9 @@ public final class MainActivity extends Activity {
                 String[] text = data.startsWith("{") || data.startsWith("[Interface]")
                         ? new String[]{data} : data.split("\r?\n");
                 for (String entry : text) {
-                    if (!entry.trim().isEmpty() && !entry.trim().startsWith("#"))
-                        addSubscriptionProfile(incoming, keys, parseProfile(entry.trim()), "");
+                    if (entry.trim().isEmpty() || entry.trim().startsWith("#")) continue;
+                    if (unsupportedSubscriptionLink(entry)) { unsupported++; continue; }
+                    addSubscriptionProfile(incoming, keys, parseProfile(entry.trim()), "");
                 }
             }
             if (incoming.isEmpty()) throw new IllegalArgumentException();
@@ -701,11 +704,22 @@ public final class MainActivity extends Activity {
             if (!found) saved.put(address);
             getPreferences(MODE_PRIVATE).edit().putString("subscriptions", saved.toString()).apply();
             saveProfiles(); render();
-            Toast.makeText(this, getResources().getQuantityString(
-                    R.plurals.subscription_updated, incoming.size(), incoming.size()), Toast.LENGTH_LONG).show();
+            String message = getResources().getQuantityString(
+                    R.plurals.subscription_updated, incoming.size(), incoming.size());
+            if (unsupported > 0) message += " " + getString(R.string.subscription_unsupported_skipped, unsupported);
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         } catch (Exception error) {
             Toast.makeText(this, R.string.subscription_invalid, Toast.LENGTH_LONG).show();
         }
+    }
+
+    private boolean unsupportedSubscriptionLink(String input) {
+        String value = input.trim();
+        int separator = value.indexOf("://");
+        if (separator < 0) return false;
+        String scheme = value.substring(0, separator);
+        return scheme.matches("[A-Za-z][A-Za-z0-9+.-]*")
+                && !scheme.equalsIgnoreCase("vless") && !scheme.equalsIgnoreCase("awg");
     }
 
     private void addSubscriptionProfile(ArrayList<Profile> list, java.util.Set<String> keys, Profile profile, String key) {
