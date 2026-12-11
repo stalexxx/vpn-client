@@ -16,6 +16,30 @@ Helper ведёт root-журналы процесса и DNS в `/Library/Appli
 
 ## Запуск и сборка
 
+### Native Shell: macOS и Windows
+
+Для обеих платформ нужны Rust и Native Shell CLI 0.9.0. Из корня репозитория можно проверить клиент командами `nsh check native-shell-client` и `nsh test native-shell-client`.
+
+На macOS установите Xcode Command Line Tools и подготовьте исполняемый Xray в `dist/xray-26.11.9/xray` вместе с `geoip.dat` и `geosite.dat`. Можно указать другие пути через `XRAY_BIN` и `GEO_DIR`. Скрипт использует архитектуру текущего Mac:
+
+```sh
+./scripts/build-nsh-pkg.sh
+```
+
+Результат — `dist/VPNClientNSH-<версия>.pkg`. При первом подключении приложение попросит разрешить установку системного VPN-компонента.
+
+Для Windows x64 на macOS или Linux дополнительно нужны `cargo-xwin`, цель Rust `x86_64-pc-windows-msvc`, инструменты LLVM и команды `curl`, `unzip`, `zip`:
+
+```sh
+cargo install --locked cargo-xwin
+rustup target add x86_64-pc-windows-msvc
+./scripts/build-nsh-win.sh
+```
+
+Результат — `dist/VPNClientNSH-Windows-<версия>.zip`. Скрипт использует архивы Xray и Wintun из `dist/.win` или скачивает их при отсутствии; пути можно переопределить через `XRAY_ZIP` и `WINTUN_ZIP`. На Windows распакуйте архив целиком и запустите `VPNClient.exe` от имени администратора, чтобы создать TUN-адаптер. Windows-клиент поддерживает импортированные конфигурации и подписки.
+
+Для Android см. [инструкцию Android-клиента](android-client/README.md); для существующих GPUI, Tauri и Linux helper — команды ниже.
+
 Запуск интерфейса для разработки:
 
 ```sh
