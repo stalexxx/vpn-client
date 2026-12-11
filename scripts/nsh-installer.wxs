@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="VPN Client Native Shell" Language="1049" Version="$(var.Version)" Manufacturer="VPN Client" UpgradeCode="B9BAEF3A-37EE-46B6-9A9F-9CEAFB9F79A6">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder"><Directory Id="INSTALLDIR" Name="VPN Client Native Shell">
+        <Component Id="App" Guid="F3070694-1B4D-43EC-86A1-79097E5A94CC" Win64="yes">
+          <File Id="AppExe" Source="$(var.Stage)/VPNClient.exe" KeyPath="yes"/>
+          <File Id="Payload1" Source="$(var.Stage)/Launch.exe"/>
+          <File Id="Payload2" Source="$(var.Stage)/README.txt"/>
+        </Component>
+        <Directory Id="BinDir" Name="bin"><Component Id="Bin" Guid="9D864B68-21D9-4C5A-B9D7-216FD91C8EE7" Win64="yes">
+          <File Id="Payload3" Source="$(var.Stage)/bin/vpnclient-xray.exe" KeyPath="yes"/><File Id="Payload4" Source="$(var.Stage)/bin/wintun.dll"/><File Id="Payload5" Source="$(var.Stage)/bin/LICENSE-Xray.txt"/><File Id="Payload6" Source="$(var.Stage)/bin/LICENSE-Wintun.txt"/>
+        </Component></Directory>
+        <Directory Id="ResourcesDir" Name="resources"><Component Id="Resources" Guid="67FC17CE-09E2-46AF-90F7-8CF4087EBE89" Win64="yes"><File Id="Payload7" Source="$(var.Stage)/resources/geoip.dat" KeyPath="yes"/><File Id="Payload8" Source="$(var.Stage)/resources/geosite.dat"/></Component></Directory>
+        <Directory Id="NshDir" Name="nsh"><Component Id="Nsh" Guid="6F03CC97-157E-437F-823E-43978E8E506E" Win64="yes"><File Id="Payload9" Source="$(var.Stage)/nsh/app.json" KeyPath="yes"/><File Id="Payload10" Source="$(var.Stage)/nsh/bundle.nshc"/></Component><Directory Id="AssetsDir" Name="assets"><Component Id="Assets" Guid="24A315EF-8C90-4546-B2DF-59A91E3E9B48" Win64="yes"><File Id="Payload11" Source="$(var.Stage)/nsh/assets/tray-connected.svg" KeyPath="yes"/><File Id="Payload12" Source="$(var.Stage)/nsh/assets/tray-disconnected.svg"/></Component></Directory></Directory>
+      </Directory></Directory>
+      <Directory Id="ProgramMenuFolder"><Directory Id="MenuDir" Name="VPN Client Native Shell"><Component Id="MenuShortcut" Guid="70A7CA75-6ED1-42AC-8F98-F6631C8C0E07" Win64="yes"><Shortcut Id="MenuLink" Name="VPN Client Native Shell" Target="[INSTALLDIR]Launch.exe" WorkingDirectory="INSTALLDIR"/><RemoveFolder Id="RemoveMenu" On="uninstall"/><RegistryValue Root="HKLM" Key="Software\VPNClientNativeShell" Name="Installed" Type="integer" Value="1" KeyPath="yes"/></Component></Directory></Directory>
+      <Directory Id="DesktopFolder"><Component Id="DesktopShortcut" Guid="565681DA-3247-44A9-AB66-5BF96BD1D070" Win64="yes"><Shortcut Id="DesktopLink" Name="VPN Client Native Shell" Target="[INSTALLDIR]Launch.exe" WorkingDirectory="INSTALLDIR"/><RegistryValue Root="HKLM" Key="Software\VPNClientNativeShell" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes"/></Component></Directory>
+    </Directory>
+    <Feature Id="Main" Title="VPN Client Native Shell" Level="1"><ComponentRef Id="App"/><ComponentRef Id="Bin"/><ComponentRef Id="Resources"/><ComponentRef Id="Nsh"/><ComponentRef Id="Assets"/><ComponentRef Id="MenuShortcut"/><ComponentRef Id="DesktopShortcut"/></Feature>
+  </Product>
+</Wix>

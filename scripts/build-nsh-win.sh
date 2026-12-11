@@ -36,6 +36,10 @@ Windows запрашивает эти права для создания TUN-а�
 Приложение использует Xray и Wintun из папки bin; не переносите exe отдельно.
 Для Windows доступны импортированные конфигурации и подписки.
 TXT
+makensis -V2 -DOUT="$APP/Launch.exe" "$ROOT/scripts/nsh-launcher.nsi"
+SETUP="$OUT/VPNClientNSH-Setup-$VERSION.msi"
+wixl -a x64 -D "Version=$VERSION" -D "Stage=$APP" -o "$SETUP" "$ROOT/scripts/nsh-installer.wxs"
+echo "Built $SETUP"
 ARCHIVE="$OUT/VPNClientNSH-Windows-$VERSION.zip"
 (cd "$STAGE/package" && zip -qr "$STAGE/windows.zip" VPNClient)
 cp "$STAGE/windows.zip" "$ARCHIVE"

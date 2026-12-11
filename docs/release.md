@@ -69,6 +69,7 @@ scripts/build-pkg.sh [каталог]                                           
 ## Windows и Linux
 
 ```sh
+scripts/build-nsh-win.sh    # MSI и ZIP Native Shell; нужны wixl и makensis
 scripts/build-win.sh        # dist/VPNClient-Windows-<версия>.zip + dist/VPNClient-Setup-<версия>.exe
 scripts/build-linux-deb.sh  # на Linux-машине: dist/vpn-client_<версия>_amd64.deb
 ```

@@ -36,7 +36,7 @@ rustup target add x86_64-pc-windows-msvc
 ./scripts/build-nsh-win.sh
 ```
 
-Результат — `dist/VPNClientNSH-Windows-<версия>.zip`. Скрипт использует архивы Xray и Wintun из `dist/.win` или скачивает их при отсутствии; пути можно переопределить через `XRAY_ZIP` и `WINTUN_ZIP`. На Windows распакуйте архив целиком и запустите `VPNClient.exe` от имени администратора, чтобы создать TUN-адаптер. Windows-клиент поддерживает импортированные конфигурации и подписки.
+Результат — `dist/VPNClientNSH-Setup-<версия>.msi` и `dist/VPNClientNSH-Windows-<версия>.zip`. Для MSI нужны `wixl` (msitools) и `makensis` (NSIS). Скрипт использует архивы Xray и Wintun из `dist/.win` или скачивает их при отсутствии; пути можно переопределить через `XRAY_ZIP` и `WINTUN_ZIP`. На Windows установите MSI и запустите клиент через ярлык: он запросит права администратора для TUN. Перед обновлением или удалением отключите VPN и закройте клиент. ZIP распакуйте целиком и запустите `Launch.exe`. Windows-клиент поддерживает импортированные конфигурации и подписки.
 
 Для Android см. [инструкцию Android-клиента](android-client/README.md); для существующих GPUI, Tauri и Linux helper — команды ниже.
 
