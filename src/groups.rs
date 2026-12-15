@@ -8,7 +8,7 @@ use std::{
 };
 
 const MAX_GROUPS: usize = 50;
-const MAX_NAME_CHARS: usize = 40;
+pub(crate) const MAX_NAME_CHARS: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileGroup {
@@ -25,7 +25,7 @@ struct GroupFile {
 
 static GROUP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn groups_path() -> Result<PathBuf, String> {
+pub(crate) fn groups_path() -> Result<PathBuf, String> {
     Ok(super::config_path()?.with_file_name("profile-groups.json"))
 }
 
@@ -145,11 +145,131 @@ fn move_in(groups: &mut [ProfileGroup], member: &str, target: Option<&str>) -> R
     Ok(())
 }
 
-pub fn list_profile_groups() -> Result<Vec<ProfileGroup>, String> {
+pub(crate) fn list_at(path: &Path) -> Result<Vec<ProfileGroup>, String> {
     let _guard = GROUP_LOCK
         .lock()
         .map_err(|_| "Не удалось заблокировать список групп")?;
-    read_groups(&groups_path()?)
+    read_groups(path)
+}
+
+pub fn list_profile_groups() -> Result<Vec<ProfileGroup>, String> {
+    list_at(&groups_path()?)
+}
+
+/// Creates or replaces the group `id` with exactly `members` (trimmed, deduplicated, in order).
+/// Each listed config is removed from every other group, keeping the "at most one group" invariant.
+pub(crate) fn upsert_at(
+    path: &Path,
+    id: &str,
+    name: &str,
+    members: &[String],
+) -> Result<(), String> {
+    if !valid_group_id(id) {
+        return Err("Некорректный идентификатор группы".into());
+    }
+    let name = valid_name(name)?;
+    let mut members_clean: Vec<String> = Vec::new();
+    for member in members {
+        let member = member.trim();
+        if !valid_member(member) {
+            return Err("Некорректная конфигурация".into());
+        }
+        if !members_clean.iter().any(|m| m == member) {
+            members_clean.push(member.to_owned());
+        }
+    }
+    update(path, |groups| {
+        for group in groups.iter_mut() {
+            if group.id != id {
+                group.members.retain(|m| !members_clean.contains(m));
+            }
+        }
+        if let Some(group) = groups.iter_mut().find(|g| g.id == id) {
+            group.name = name;
+            group.members = members_clean;
+            return Ok(());
+        }
+        if groups.len() >= MAX_GROUPS {
+            return Err(format!("Не больше {MAX_GROUPS} групп"));
+        }
+        groups.push(ProfileGroup {
+            id: id.to_owned(),
+            name,
+            members: members_clean,
+        });
+        Ok(())
+    })
+}
+
+pub fn upsert_profile_group(id: &str, name: &str, members: &[String]) -> Result<(), String> {
+    upsert_at(&groups_path()?, id, name, members)
+}
+
+/// Removes the group `id`; returns it, or `None` when it was absent. Configs stay where they are.
+pub(crate) fn remove_at(path: &Path, id: &str) -> Result<Option<ProfileGroup>, String> {
+    if !valid_group_id(id) {
+        return Err("Некорректный идентификатор группы".into());
+    }
+    let mut removed = None;
+    update(path, |groups| {
+        if let Some(index) = groups.iter().position(|g| g.id == id) {
+            removed = Some(groups.remove(index));
+        }
+        Ok(())
+    })?;
+    Ok(removed)
+}
+
+pub fn remove_profile_group(id: &str) -> Result<Option<ProfileGroup>, String> {
+    remove_at(&groups_path()?, id)
+}
+
+pub(crate) fn remove_member_at(path: &Path, member: &str) -> Result<(), String> {
+    if !valid_member(member) {
+        return Err("Некорректная конфигурация".into());
+    }
+    update(path, |groups| {
+        for group in groups.iter_mut() {
+            group.members.retain(|m| m != member);
+        }
+        Ok(())
+    })
+}
+
+pub fn remove_profile_group_member(member: &str) -> Result<(), String> {
+    remove_member_at(&groups_path()?, member)
+}
+
+/// Reorders groups: ids listed first (in given order), unlisted groups keep their relative order.
+pub(crate) fn reorder_at(path: &Path, ids: &[String]) -> Result<(), String> {
+    let mut ordered: Vec<String> = Vec::new();
+    for id in ids {
+        if !valid_group_id(id) {
+            return Err("Некорректный идентификатор группы".into());
+        }
+        if !ordered.contains(id) {
+            ordered.push(id.clone());
+        }
+    }
+    update(path, |groups| {
+        let mut reordered = Vec::with_capacity(groups.len());
+        for id in &ordered {
+            if let Some(index) = groups.iter().position(|g| g.id == *id) {
+                reordered.push(groups[index].clone());
+            }
+        }
+        for group in groups.iter() {
+            if !ordered.contains(&group.id) {
+                reordered.push(group.clone());
+            }
+        }
+        *groups = reordered;
+        Ok(())
+    })
+}
+
+pub fn reorder_profile_groups(ids: &[String]) -> Result<(), String> {
+    reorder_at(&groups_path()?, ids)
 }
 
 pub fn create_profile_group(name: &str) -> Result<ProfileGroup, String> {
@@ -171,11 +291,10 @@ pub fn rename_profile_group(id: &str, name: &str) -> Result<(), String> {
 
 /// Deleting a group does not delete its configs: they become ungrouped.
 pub fn delete_profile_group(id: &str) -> Result<(), String> {
-    update(&groups_path()?, |groups| {
-        let index = find_index(groups, id)?;
-        groups.remove(index);
-        Ok(())
-    })
+    match remove_at(&groups_path()?, id)? {
+        Some(_) => Ok(()),
+        None => Err("Группа не найдена".into()),
+    }
 }
 
 /// Puts a config into `group`, or into no group when `group` is `None`.
@@ -293,10 +412,128 @@ mod tests {
     }
 
     #[test]
+    fn reorder_moves_listed_first_and_keeps_unlisted_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-groups.json");
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        let c = "cccccccccccccccccccccccccccccccc".to_string();
+        let d = "dddddddddddddddddddddddddddddddd".to_string();
+        let ee = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".to_string();
+        for (i, id) in [&a, &b, &c, &d, &ee].iter().enumerate() {
+            upsert_at(&path, id, &format!("g{i}"), &[]).unwrap();
+        }
+        reorder_at(&path, &[d.clone(), a.clone()]).unwrap();
+        let ids: Vec<String> = list_at(&path).unwrap().into_iter().map(|g| g.id).collect();
+        assert_eq!(ids, vec![d, a, b, c, ee]);
+    }
+
+    #[test]
+    fn reorder_collapses_duplicates_and_ignores_unknown_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-groups.json");
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        let missing = "ffffffffffffffffffffffffffffffff".to_string();
+        upsert_at(&path, &a, "A", &[]).unwrap();
+        upsert_at(&path, &b, "B", &[]).unwrap();
+        reorder_at(
+            &path,
+            &[missing.clone(), b.clone(), b.clone(), missing, a.clone()],
+        )
+        .unwrap();
+        let ids: Vec<String> = list_at(&path).unwrap().into_iter().map(|g| g.id).collect();
+        assert_eq!(ids, vec![b, a]);
+    }
+
+    #[test]
+    fn reorder_rejects_invalid_id_without_touching_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-groups.json");
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        upsert_at(&path, &a, "A", &[]).unwrap();
+        upsert_at(&path, &b, "B", &[]).unwrap();
+        let before = fs::read(&path).unwrap();
+        let err = reorder_at(&path, &[b.clone(), "not-an-id".into()]).unwrap_err();
+        assert_eq!(err, "Некорректный идентификатор группы");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
     fn missing_file_means_no_groups() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read_groups(&dir.path().join("none.json"))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn upsert_replaces_members_and_moves_them_out_of_other_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-groups.json");
+        let first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        upsert_at(
+            &path,
+            first,
+            "Работа",
+            &[SERVER_MEMBER.to_owned(), SERVER_MEMBER.to_owned()],
+        )
+        .unwrap();
+        assert_eq!(
+            list_at(&path).unwrap()[0].members,
+            vec![SERVER_MEMBER.to_string()]
+        );
+        upsert_at(
+            &path,
+            second,
+            "Подписка",
+            &[IMPORT_MEMBER.to_owned(), SERVER_MEMBER.to_owned()],
+        )
+        .unwrap();
+        let groups = list_at(&path).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert!(
+            groups[0].members.is_empty(),
+            "the member moves out of the other group"
+        );
+        assert_eq!(groups[1].name, "Подписка");
+        assert_eq!(
+            groups[1].members,
+            vec![IMPORT_MEMBER.to_string(), SERVER_MEMBER.to_string()]
+        );
+        // Upserting an existing id replaces its name and members in place.
+        upsert_at(&path, first, "Дом", &[]).unwrap();
+        let groups = list_at(&path).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].name, "Дом");
+        assert!(groups[0].members.is_empty());
+        assert!(upsert_at(&path, "junk", "x", &[]).is_err());
+        assert!(upsert_at(&path, first, "x", &["junk".to_owned()]).is_err());
+        assert!(upsert_at(&path, first, "  ", &[]).is_err());
+    }
+
+    #[test]
+    fn remove_member_at_drops_one_key_from_every_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-groups.json");
+        let first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let second = "cccccccccccccccccccccccccccccccc";
+        upsert_at(
+            &path,
+            first,
+            "Работа",
+            &[IMPORT_MEMBER.to_owned(), SERVER_MEMBER.to_owned()],
+        )
+        .unwrap();
+        upsert_at(&path, second, "Дом", &[]).unwrap();
+        remove_member_at(&path, IMPORT_MEMBER).unwrap();
+        let groups = list_at(&path).unwrap();
+        assert_eq!(groups[0].members, vec![SERVER_MEMBER.to_string()]);
+        assert!(groups[1].members.is_empty());
+        // Removing an absent member is a no-op; a malformed key is refused.
+        remove_member_at(&path, IMPORT_MEMBER).unwrap();
+        assert!(remove_member_at(&path, "junk").is_err());
     }
 }

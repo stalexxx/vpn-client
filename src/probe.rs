@@ -4,7 +4,7 @@
 //! proxy client fingerprint) timed in milliseconds. While the VPN is up the socket is bound to the physical
 //! interface so the probe measures the server, not the path through the TUN (macOS: `IP_BOUND_IF`; elsewhere the
 //! scheduler pauses while the tunnel is up). Rounds run every 3–6 minutes with a random spread and random gaps
-//! between servers, so the probes do not form a recognisable pattern. UDP-only profiles (Hysteria 2) are not probed.
+//! between servers, so the probes do not form a recognisable pattern. UDP profiles use an ICMP echo estimate.
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -30,12 +30,12 @@ pub struct Target {
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ProbeResult {
-    /// Round-trip of the TCP handshake; `None` when the server did not answer.
+    /// TCP handshake or ICMP echo round-trip; `None` when no response was measured.
     pub ms: Option<u32>,
     pub error: Option<String>,
     /// Unix seconds of the check.
     pub ts: u64,
-    /// UDP-only profile: not probed.
+    /// UDP profile: the estimate uses ICMP rather than the VPN protocol.
     pub udp: bool,
 }
 
@@ -192,16 +192,92 @@ pub fn probe_tcp_with(
     Err(last)
 }
 
+/// Parse the latency reported by the system ping utility, including Windows' `time<1ms`.
+fn parse_ping_ms(output: &str) -> Option<u32> {
+    for line in output.lines() {
+        let lower = line.to_ascii_lowercase();
+        let (value, less_than) = if let Some((_, rest)) = lower.split_once("time=") {
+            (rest, false)
+        } else if let Some((_, rest)) = lower.split_once("time<") {
+            (rest, true)
+        } else if let Some((before_ttl, _)) = lower.split_once("ttl=") {
+            // Windows localizes the word "time"; the value immediately before TTL
+            // remains numeric even when the console encoding is not UTF-8.
+            if let Some(i) = before_ttl.rfind(['=', '<']) {
+                (&before_ttl[i + 1..], before_ttl.as_bytes()[i] == b'<')
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        let number: String = value
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+            .collect();
+        let ms: f64 = number.replace(',', ".").parse().ok()?;
+        if ms.is_finite() && ms >= 0.0 {
+            return Some(if less_than {
+                1
+            } else {
+                (ms.ceil() as u32).max(1)
+            });
+        }
+    }
+    None
+}
+
+/// ICMP estimates host latency; it does not check the UDP service or port.
+fn probe_icmp_with(host: &str, port: u16, interface: Option<&str>) -> Result<u32, String> {
+    let mut addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| "имя не разрешилось".to_owned())?
+        .collect();
+    addrs.sort_by_key(|a| !a.is_ipv4());
+    for addr in addrs.iter().take(2) {
+        #[cfg(target_os = "macos")]
+        if addr.is_ipv6() {
+            continue;
+        } // macOS ping6 has different interface options.
+        let mut command = std::process::Command::new("ping");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(name) = interface {
+                command.args(["-b", name]);
+            }
+            command.args(["-c", "1", "-W", "2000"]);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            command.args(["-c", "1", "-W", "2"]);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            command.args(["-n", "1", "-w", "2000"]);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = interface;
+        let output = command
+            .arg(addr.ip().to_string())
+            .output()
+            .map_err(|_| "не удалось запустить ping".to_owned())?;
+        if output.status.success() {
+            if let Some(ms) = parse_ping_ms(&String::from_utf8_lossy(&output.stdout)) {
+                return Ok(ms);
+            }
+        }
+    }
+    Err("нет ответа ICMP".into())
+}
+
 fn probe_target(target: &Target) -> ProbeResult {
     let ts = now_secs();
-    if target.udp {
-        return ProbeResult {
-            ms: None,
-            error: None,
-            ts,
-            udp: true,
-        };
-    }
     #[cfg(target_os = "macos")]
     let interface = physical_interface();
     #[cfg(not(target_os = "macos"))]
@@ -214,7 +290,7 @@ fn probe_target(target: &Target) -> ProbeResult {
                 ms: None,
                 error: Some(e.clone()),
                 ts,
-                udp: false,
+                udp: target.udp,
             }
         }
     };
@@ -223,18 +299,23 @@ fn probe_target(target: &Target) -> ProbeResult {
         let _ = &interface;
         None
     };
-    match probe_tcp_with(&target.host, target.port, CONNECT_TIMEOUT, bound) {
+    let result = if target.udp {
+        probe_icmp_with(&target.host, target.port, bound)
+    } else {
+        probe_tcp_with(&target.host, target.port, CONNECT_TIMEOUT, bound)
+    };
+    match result {
         Ok(ms) => ProbeResult {
             ms: Some(ms),
             error: None,
             ts,
-            udp: false,
+            udp: target.udp,
         },
         Err(error) => ProbeResult {
             ms: None,
             error: Some(error),
             ts,
-            udp: false,
+            udp: target.udp,
         },
     }
 }
@@ -250,12 +331,12 @@ fn run_round(store: &ProbeStore) {
         targets.swap(i, random_between(0, i as u64) as usize);
     }
     // One probe per distinct endpoint; the result is shared by profiles pointing at it.
-    let mut done: HashMap<(String, u16), ProbeResult> = HashMap::new();
+    let mut done: HashMap<(String, u16, bool), ProbeResult> = HashMap::new();
     for (index, target) in targets.iter().enumerate() {
         if !probes_allowed() {
             return;
         }
-        let id = (target.host.clone(), target.port);
+        let id = (target.host.clone(), target.port, target.udp);
         let result = match done.get(&id) {
             Some(r) => r.clone(),
             None => {
@@ -369,14 +450,14 @@ mod tests {
         assert!(probe_tcp_with("no-such-host.invalid", 443, Duration::from_secs(2), None).is_err());
     }
     #[test]
-    fn udp_profiles_are_marked_not_probed_and_jitter_stays_in_range() {
-        let r = probe_target(&Target {
-            key: "k".into(),
-            host: "example.org".into(),
-            port: 443,
-            udp: true,
-        });
-        assert!(r.udp && r.ms.is_none() && r.error.is_none());
+    fn ping_output_is_parsed_and_jitter_stays_in_range() {
+        assert_eq!(parse_ping_ms("64 bytes: time=36.330 ms"), Some(37));
+        assert_eq!(parse_ping_ms("Reply: time<1ms TTL=128"), Some(1));
+        assert_eq!(
+            parse_ping_ms("Ответ: число байт=32 время=42мс TTL=56"),
+            Some(42)
+        );
+        assert_eq!(parse_ping_ms("Request timed out"), None);
         for _ in 0..50 {
             let v = random_between(ROUND_MIN_SECS, ROUND_MAX_SECS);
             assert!((ROUND_MIN_SECS..=ROUND_MAX_SECS).contains(&v));

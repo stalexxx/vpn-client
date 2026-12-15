@@ -11,8 +11,8 @@ XRAY_ZIP="${XRAY_ZIP:-$CACHE/xray.zip}"; WINTUN_ZIP="${WINTUN_ZIP:-$CACHE/wintun
 [ -f "$XRAY_ZIP" ] || curl -fsSL -o "$XRAY_ZIP" https://github.com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip
 [ -f "$WINTUN_ZIP" ] || curl -fsSL -o "$WINTUN_ZIP" https://www.wintun.net/builds/wintun-0.14.1.zip
 
-touch "$ROOT/src-tauri/src/main.rs"
-(cd "$ROOT" && cargo build --release --manifest-path src-tauri/Cargo.toml --target "$TARGET" --features tauri/custom-protocol)
+touch "$ROOT/legacy-tauri-client/src/main.rs"
+(cd "$ROOT" && cargo build --release --manifest-path legacy-tauri-client/Cargo.toml --target "$TARGET" --features tauri/custom-protocol)
 
 NAME="LegacyVPNClient-Tauri-Windows-$VERSION"; STAGE="$ROOT/dist/$NAME"
 rm -rf "$STAGE" "$CACHE/x" "$CACHE/w"; mkdir -p "$STAGE/bin" "$STAGE/resources" "$CACHE/x" "$CACHE/w"
@@ -36,6 +36,6 @@ TXT
 
 # Installer (needs `brew install makensis`).
 SETUP="$ROOT/dist/LegacyVPNClient-Tauri-Setup-$VERSION.exe"
-makensis -V2 -DVERSION="$VERSION" -DSTAGE="$STAGE" -DOUT="$SETUP" -DICON="$ROOT/src-tauri/icons/icon.ico" "$ROOT/scripts/installer.nsi"
+makensis -V2 -DVERSION="$VERSION" -DSTAGE="$STAGE" -DOUT="$SETUP" -DICON="$ROOT/legacy-tauri-client/icons/icon.ico" "$ROOT/scripts/installer.nsi"
 echo "== $SETUP"; shasum -a 256 "$SETUP"
 echo "== $ROOT/dist/$NAME.zip"; shasum -a 256 "$ROOT/dist/$NAME.zip"

@@ -1,15 +1,15 @@
 #!/bin/bash
 # Builds a Debian package of the GPUI client (run on a Linux box).
-# usage: scripts/build-linux-deb.sh [output-dir]   # default: ./dist
+# usage: scripts/build-legacy-gpui-linux-deb.sh [output-dir]   # default: ./dist
 # Needs: cargo, dpkg-deb. The TUN helper is separate: sudo scripts/install-linux-helper.sh.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/dist}"; OUT="${OUT%/}"
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/gpui-client/Cargo.toml" | head -1)"
-[ -n "$VERSION" ] || { echo "cannot read version from gpui-client/Cargo.toml" >&2; exit 1; }
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/legacy-gpui-client/Cargo.toml" | head -1)"
+[ -n "$VERSION" ] || { echo "cannot read version from legacy-gpui-client/Cargo.toml" >&2; exit 1; }
 
 echo "== building vpn-gpui $VERSION"
-(cd "$ROOT/gpui-client" && cargo build --release)
+(cd "$ROOT/legacy-gpui-client" && cargo build --release)
 BIN="$ROOT/target/release/vpn-gpui"
 [ -x "$BIN" ] || { echo "build produced no binary" >&2; exit 1; }
 
@@ -18,7 +18,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/pixmaps" "$STAGE/usr/share/vpn-client" "$OUT"
 install -m 755 "$BIN" "$STAGE/usr/bin/vpn-gpui"
 install -m 644 "$ROOT/assets/icon-1024.png" "$STAGE/usr/share/pixmaps/vpn-client.png"
-install -m 644 "$ROOT/gpui-client/assets/globe.png" "$STAGE/usr/share/vpn-client/globe.png"
+install -m 644 "$ROOT/legacy-gpui-client/assets/globe.png" "$STAGE/usr/share/vpn-client/globe.png"
 cat > "$STAGE/usr/share/applications/vpn-client.desktop" <<EOF
 [Desktop Entry]
 Type=Application

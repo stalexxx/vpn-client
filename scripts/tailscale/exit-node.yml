@@ -1,0 +1,127 @@
+---
+# Настраивает Debian/Ubuntu-хост как exit node Tailscale.
+# Использование:
+#   ansible-playbook -i root@203.0.113.10, scripts/tailscale/exit-node.yml \
+#     -e ts_hostname=exit-203-0-113-10 -e ts_authkey=tskey-auth-...
+# ts_authkey нужен только если хост ещё не в tailnet;
+# для интерактивного входа запустите scripts/tailscale/exit-node.sh на хосте.
+- name: Tailscale exit node
+  hosts: all
+  become: true
+  vars:
+    ts_hostname: "{{ inventory_hostname }}"
+    ts_authkey: ""
+    ts_ssh: false
+  tasks:
+    - name: Проверить платформу
+      ansible.builtin.assert:
+        that:
+          - ansible_os_family == "Debian"
+          - ansible_system == "Linux"
+        fail_msg: "Поддерживаются только Debian/Ubuntu"
+        quiet: true
+
+    - name: Проверить /dev/net/tun
+      ansible.builtin.stat:
+        path: /dev/net/tun
+      register: tun
+
+    - name: Требовать /dev/net/tun
+      ansible.builtin.assert:
+        that: tun.stat.exists
+        fail_msg: "/dev/net/tun отсутствует: Tailscale не сможет создать интерфейс"
+        quiet: true
+
+    - name: Проверить tailscaled
+      ansible.builtin.stat:
+        path: /usr/sbin/tailscaled
+      register: tailscaled_bin
+
+    - name: Скачать установщик Tailscale
+      ansible.builtin.get_url:
+        url: https://tailscale.com/install.sh
+        dest: /tmp/tailscale-install.sh
+        mode: "0755"
+      when: not tailscaled_bin.stat.exists
+
+    - name: Установить Tailscale
+      ansible.builtin.command:
+        cmd: sh /tmp/tailscale-install.sh
+      when: not tailscaled_bin.stat.exists
+
+    - name: Включить tailscaled
+      ansible.builtin.systemd:
+        name: tailscaled
+        enabled: true
+        state: started
+
+    - name: Включить IP forwarding
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-tailscale-exit-node.conf
+        mode: "0644"
+        content: |
+          net.ipv4.ip_forward = 1
+          net.ipv6.conf.all.forwarding = 1
+
+    - name: Применить sysctl
+      ansible.builtin.command:
+        cmd: sysctl -q --system
+      changed_when: false
+
+    - name: Флаги tailscale
+      ansible.builtin.set_fact:
+        ts_flags: "{{ ['--advertise-exit-node', '--accept-dns=false', '--hostname=' ~ ts_hostname, '--ssh=' ~ ('true' if ts_ssh | bool else 'false')] }}"
+
+    - name: Прочитать состояние tailscaled
+      ansible.builtin.command:
+        cmd: tailscale status --json
+      register: ts_status
+      changed_when: false
+      failed_when: false
+
+    - name: Требовать auth key для нового хоста
+      ansible.builtin.assert:
+        that: ts_authkey | length > 0
+        fail_msg: >-
+          Хост не в tailnet: передайте -e ts_authkey=tskey-auth-...
+          (или запустите scripts/tailscale/exit-node.sh для интерактивного входа)
+        quiet: true
+      when: "ts_status.stdout is not search('\"BackendState\":\\s*\"Running\"')"
+
+    - name: Подключить хост к tailnet как exit node
+      ansible.builtin.command:
+        argv: "{{ ['tailscale', 'up'] + ts_flags + ['--auth-key=' ~ ts_authkey] }}"
+      no_log: true
+      when: "ts_status.stdout is not search('\"BackendState\":\\s*\"Running\"')"
+
+    - name: Прочитать настройки подключённого хоста
+      ansible.builtin.command:
+        cmd: tailscale debug prefs
+      register: ts_prefs_raw
+      changed_when: false
+      no_log: true
+      when: "ts_status.stdout is search('\"BackendState\":\\s*\"Running\"')"
+
+    - name: Применить настройки exit node на подключённом хосте
+      ansible.builtin.command:
+        argv: "{{ ['tailscale', 'set'] + ts_flags }}"
+      vars:
+        prefs: "{{ ts_prefs_raw.stdout | from_json }}"
+      when:
+        - "ts_status.stdout is search('\"BackendState\":\\s*\"Running\"')"
+        - >-
+          prefs.CorpDNS or prefs.RunSSH != (ts_ssh | bool) or
+          prefs.Hostname != ts_hostname or
+          '0.0.0.0/0' not in (prefs.AdvertiseRoutes or []) or
+          '::/0' not in (prefs.AdvertiseRoutes or [])
+
+    - name: Показать статус
+      ansible.builtin.command:
+        cmd: tailscale status
+      changed_when: false
+
+    - name: Что сделать в админке
+      ansible.builtin.debug:
+        msg:
+          - "Approval: https://login.tailscale.com/admin/machines -> {{ ts_hostname }} -> Edit route settings -> Use as exit node"
+          - "Disable key expiry for {{ ts_hostname }} (always-on exit node)"

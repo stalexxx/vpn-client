@@ -366,6 +366,181 @@ fn refresh_subscription_at(
     Ok(subscription_summary(&sub, &imported_snapshot(imported)?))
 }
 
+/// The group name shown for a subscription: its title cut to the group-name limit.
+fn group_name(title: &str) -> String {
+    let truncated: String = title
+        .trim()
+        .chars()
+        .take(crate::groups::MAX_NAME_CHARS)
+        .collect();
+    let name = truncated.trim();
+    if name.is_empty() {
+        "Подписка".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Imports the subscription's links, makes its group contain exactly those profiles, then deletes
+/// imported profiles that were in the old group but are no longer in the subscription.
+fn sync_subscription_group(
+    imported: &Path,
+    groups_path: &Path,
+    sub: &StoredSubscription,
+) -> Result<(), String> {
+    let old_members = crate::groups::list_at(groups_path)?
+        .into_iter()
+        .find(|g| g.id == sub.id)
+        .map(|g| g.members)
+        .unwrap_or_default();
+    let items: Vec<(String, String)> = sub
+        .items
+        .iter()
+        .map(|item| (item.link.clone(), item.name.clone()))
+        .collect();
+    let ids = crate::import_subscription_links_at(imported, &items)?;
+    let members: Vec<String> = ids
+        .iter()
+        .map(|id| format!("imported:{id}"))
+        .collect();
+    crate::groups::upsert_at(groups_path, &sub.id, &group_name(&sub.title), &members)?;
+    let current: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let stale: Vec<String> = old_members
+        .iter()
+        .filter_map(|member| member.strip_prefix("imported:"))
+        .filter(|id| !current.contains(*id))
+        .map(str::to_owned)
+        .collect();
+    crate::delete_imported_profiles_at(imported, &stale)
+}
+
+/// Adds a subscription from its https URL (or refreshes the one with the same URL), importing all
+/// its configs into one group under the subscription's id. Returns its summary.
+pub fn add_subscription_group(url: &str) -> Result<serde_json::Value, String> {
+    add_subscription_group_at(
+        &subscriptions_path()?,
+        &crate::imported_path()?,
+        &crate::groups::groups_path()?,
+        url,
+        fetch_subscription_with_title,
+    )
+}
+
+fn add_subscription_group_at(
+    path: &Path,
+    imported: &Path,
+    groups_path: &Path,
+    url: &str,
+    fetch: impl FnOnce(&str) -> Result<(String, Option<String>), String>,
+) -> Result<serde_json::Value, String> {
+    let url = checked_url(url)?;
+    let (body, header) = fetch(url)?;
+    let sub = {
+        let _guard = lock_subscriptions()?;
+        let mut subs = read_subscriptions(path)?;
+        let index = subs.iter().position(|s| s.url == url);
+        let at = store_fetch(&mut subs, index, url, &body, header)?;
+        write_subscriptions(path, &subs)?;
+        subs[at].clone()
+    };
+    sync_subscription_group(imported, groups_path, &sub)?;
+    Ok(subscription_summary(&sub, &imported_snapshot(imported)?))
+}
+
+/// Downloads a stored subscription again, updates its imported profiles and group, and returns its
+/// summary. A subscription deleted meanwhile is not recreated.
+pub fn refresh_subscription_group(id: &str) -> Result<serde_json::Value, String> {
+    refresh_subscription_group_at(
+        &subscriptions_path()?,
+        &crate::imported_path()?,
+        &crate::groups::groups_path()?,
+        id,
+        fetch_subscription_with_title,
+    )
+}
+
+fn refresh_subscription_group_at(
+    path: &Path,
+    imported: &Path,
+    groups_path: &Path,
+    id: &str,
+    fetch: impl FnOnce(&str) -> Result<(String, Option<String>), String>,
+) -> Result<serde_json::Value, String> {
+    if !crate::valid_server_id(id) {
+        return Err(BAD_ID.to_owned());
+    }
+    let url = {
+        let _guard = lock_subscriptions()?;
+        read_subscriptions(path)?
+            .into_iter()
+            .find(|s| s.id == id)
+            .map(|s| s.url)
+            .ok_or(NOT_FOUND)?
+    };
+    let (body, header) = fetch(&url)?;
+    let sub = {
+        let _guard = lock_subscriptions()?;
+        let mut subs = read_subscriptions(path)?;
+        let index = subs.iter().position(|s| s.id == id).ok_or(NOT_FOUND)?;
+        let at = store_fetch(&mut subs, Some(index), &url, &body, header)?;
+        write_subscriptions(path, &subs)?;
+        subs[at].clone()
+    };
+    sync_subscription_group(imported, groups_path, &sub)?;
+    Ok(subscription_summary(&sub, &imported_snapshot(imported)?))
+}
+
+/// Removes a subscription together with its group and the imported profiles that were in that group.
+pub fn delete_subscription_group(id: &str) -> Result<(), String> {
+    delete_subscription_group_at(
+        &subscriptions_path()?,
+        &crate::imported_path()?,
+        &crate::groups::groups_path()?,
+        id,
+    )
+}
+
+fn delete_subscription_group_at(
+    path: &Path,
+    imported: &Path,
+    groups_path: &Path,
+    id: &str,
+) -> Result<(), String> {
+    if !crate::valid_server_id(id) {
+        return Err(BAD_ID.to_owned());
+    }
+    let removed_sub = {
+        let _guard = lock_subscriptions()?;
+        let mut subs = read_subscriptions(path)?;
+        match subs.iter().position(|s| s.id == id) {
+            Some(index) => {
+                subs.remove(index);
+                write_subscriptions(path, &subs)?;
+                true
+            }
+            None => false,
+        }
+    };
+    let removed_group = crate::groups::remove_at(groups_path, id)?;
+    if !removed_sub && removed_group.is_none() {
+        return Err(NOT_FOUND.to_owned());
+    }
+    let ids: Vec<String> = removed_group
+        .map(|group| {
+            group
+                .members
+                .into_iter()
+                .filter_map(|member| {
+                    member
+                        .strip_prefix("imported:")
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::delete_imported_profiles_at(imported, &ids)
+}
+
 /// Lists the stored subscriptions. `added` tells whether the main list already has the item.
 pub fn list_subscriptions() -> Result<Vec<serde_json::Value>, String> {
     list_subscriptions_at(&subscriptions_path()?, &crate::imported_path()?)
@@ -773,5 +948,260 @@ mod tests {
         );
         assert!(delete_subscription_at(&subs, "X").is_err());
         assert!(add_subscription_item_at(&subs, &imported, "ab", "cd").is_err());
+    }
+
+    fn group_store(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        dir.path().join("profile-groups.json")
+    }
+
+    fn member_key(id: &str) -> String {
+        format!("imported:{id}")
+    }
+
+    #[test]
+    fn add_subscription_group_imports_all_links_into_one_named_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subs, imported) = stores(&dir);
+        let groups = group_store(&dir);
+        let body = [TCP_LINK, XHTTP_LINK, BAD_LINK].join("\n");
+        let summary = add_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            SUB_URL,
+            fake(&body, Some("Моя подписка")),
+        )
+        .unwrap();
+        let sub_id = summary["id"].as_str().unwrap();
+        let profiles = read_imported(&imported).unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].share_link, TCP_LINK);
+        assert_eq!(profiles[1].share_link, XHTTP_LINK);
+        let stored = crate::groups::list_at(&groups).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id.as_str(), sub_id);
+        assert_eq!(stored[0].name, summary["title"].as_str().unwrap());
+        assert_eq!(stored[0].name, "Моя подписка");
+        assert_eq!(
+            stored[0].members,
+            profiles
+                .iter()
+                .map(|p| member_key(&p.id))
+                .collect::<Vec<_>>()
+        );
+        let items = summary["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item["added"] == true));
+        let listed = list_subscriptions_at(&subs, &imported).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"].as_str(), Some(sub_id));
+    }
+
+    #[test]
+    fn reimporting_the_same_url_replaces_one_group_and_drops_disappeared_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subs, imported) = stores(&dir);
+        let groups = group_store(&dir);
+        let first = add_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            SUB_URL,
+            fake(&[TCP_LINK, XHTTP_LINK].join("\n"), Some("First")),
+        )
+        .unwrap();
+        let sub_id = first["id"].as_str().unwrap().to_owned();
+        let before = read_imported(&imported).unwrap();
+        let tcp_id = before[0].id.clone();
+        let xhttp_id = before[1].id.clone();
+        let second = add_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            SUB_URL,
+            fake(&[XHTTP_LINK, NEW_LINK].join("\n"), Some("Second")),
+        )
+        .unwrap();
+        assert_eq!(second["id"].as_str(), Some(sub_id.as_str()));
+        assert_eq!(list_subscriptions_at(&subs, &imported).unwrap().len(), 1);
+        let stored = crate::groups::list_at(&groups).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, sub_id);
+        assert_eq!(stored[0].name, "Second");
+        let profiles = read_imported(&imported).unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles.iter().all(|p| p.id != tcp_id));
+        let xhttp = profiles
+            .iter()
+            .find(|p| p.share_link == XHTTP_LINK)
+            .unwrap();
+        assert_eq!(xhttp.id, xhttp_id, "an unchanged link keeps its profile");
+        let expected: Vec<String> = profiles.iter().map(|p| member_key(&p.id)).collect();
+        assert_eq!(stored[0].members, expected);
+        assert!(!stored[0].members.contains(&member_key(&tcp_id)));
+    }
+
+    #[test]
+    fn failed_group_refresh_leaves_group_and_profiles_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subs, imported) = stores(&dir);
+        let groups = group_store(&dir);
+        let summary = add_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            SUB_URL,
+            fake(TCP_LINK, None),
+        )
+        .unwrap();
+        let id = summary["id"].as_str().unwrap().to_owned();
+        let groups_before = fs::read(&groups).unwrap();
+        let imported_before = fs::read(&imported).unwrap();
+        let subs_before = fs::read(&subs).unwrap();
+        for body in [format!("{BAD_LINK}\nhello"), String::new()] {
+            let err = refresh_subscription_group_at(
+                &subs,
+                &imported,
+                &groups,
+                &id,
+                fake(&body, None),
+            )
+            .unwrap_err();
+            assert!(err.contains("конфигураций"), "{err}");
+            assert_eq!(fs::read(&groups).unwrap(), groups_before);
+            assert_eq!(fs::read(&imported).unwrap(), imported_before);
+            assert_eq!(fs::read(&subs).unwrap(), subs_before);
+        }
+    }
+
+    #[test]
+    fn refresh_subscription_group_replaces_members_and_deletes_disappeared_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subs, imported) = stores(&dir);
+        let groups = group_store(&dir);
+        let summary = add_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            SUB_URL,
+            fake(&[TCP_LINK, XHTTP_LINK].join("\n"), Some("First")),
+        )
+        .unwrap();
+        let id = summary["id"].as_str().unwrap().to_owned();
+        let before = read_imported(&imported).unwrap();
+        let tcp_id = before[0].id.clone();
+        let refreshed = refresh_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            &id,
+            fake(&[XHTTP_LINK, NEW_LINK].join("\n"), Some("Second")),
+        )
+        .unwrap();
+        assert_eq!(refreshed["id"].as_str(), Some(id.as_str()));
+        assert_eq!(refreshed["title"], "Second");
+        let profiles = read_imported(&imported).unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles.iter().all(|p| p.id != tcp_id));
+        let stored = crate::groups::list_at(&groups).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, id);
+        assert_eq!(stored[0].name, "Second");
+        assert_eq!(
+            stored[0].members,
+            profiles
+                .iter()
+                .map(|p| member_key(&p.id))
+                .collect::<Vec<_>>()
+        );
+        let listed = list_subscriptions_at(&subs, &imported).unwrap();
+        assert_eq!(listed[0]["items"].as_array().unwrap().iter().all(|i| i["added"] == true), true);
+    }
+
+    #[test]
+    fn deleting_a_subscription_group_removes_only_its_own_profiles_and_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subs, imported) = stores(&dir);
+        let groups = group_store(&dir);
+        let summary = add_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            SUB_URL,
+            fake(&[TCP_LINK, XHTTP_LINK].join("\n"), Some("Подписка")),
+        )
+        .unwrap();
+        let sub_id = summary["id"].as_str().unwrap().to_owned();
+        // A profile and a group created outside the subscription must survive.
+        let other_group = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        crate::import_profiles_at(&imported, HY2_LINK, None).unwrap();
+        let other_profile = read_imported(&imported)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.share_link.starts_with("hysteria2://"))
+            .unwrap();
+        crate::groups::upsert_at(
+            &groups,
+            other_group,
+            "Другая",
+            &[member_key(&other_profile.id)],
+        )
+        .unwrap();
+        delete_subscription_group_at(&subs, &imported, &groups, &sub_id).unwrap();
+        assert!(list_subscriptions_at(&subs, &imported).unwrap().is_empty());
+        let remaining_groups = crate::groups::list_at(&groups).unwrap();
+        assert_eq!(remaining_groups.len(), 1);
+        assert_eq!(remaining_groups[0].id, other_group);
+        assert_eq!(
+            remaining_groups[0].members,
+            vec![member_key(&other_profile.id)]
+        );
+        let remaining_profiles = read_imported(&imported).unwrap();
+        assert_eq!(remaining_profiles.len(), 1);
+        assert_eq!(remaining_profiles[0].id, other_profile.id);
+        // Deleting again reports not found and touches nothing.
+        assert!(delete_subscription_group_at(&subs, &imported, &groups, &sub_id)
+            .unwrap_err()
+            .contains("не найдена"));
+        assert_eq!(crate::groups::list_at(&groups).unwrap().len(), 1);
+        assert_eq!(read_imported(&imported).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleting_imported_profiles_and_group_members_cleans_up_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subs, imported) = stores(&dir);
+        let groups = group_store(&dir);
+        let summary = add_subscription_group_at(
+            &subs,
+            &imported,
+            &groups,
+            SUB_URL,
+            fake(&[TCP_LINK, XHTTP_LINK].join("\n"), None),
+        )
+        .unwrap();
+        let sub_id = summary["id"].as_str().unwrap().to_owned();
+        let profiles = read_imported(&imported).unwrap();
+        let (first, second) = (profiles[0].id.clone(), profiles[1].id.clone());
+        // delete_imported_profile path: the profile goes and its member key is dropped.
+        crate::delete_imported_profiles_at(
+            &imported,
+            &[first.clone(), "ffffffffffffffffffffffffffffffff".to_owned()],
+        )
+        .unwrap();
+        crate::groups::remove_member_at(&groups, &member_key(&first)).unwrap();
+        let stored = crate::groups::list_at(&groups).unwrap();
+        assert_eq!(stored[0].id, sub_id);
+        assert_eq!(stored[0].members, vec![member_key(&second)]);
+        let remaining = read_imported(&imported).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, second);
+    }
+
+    #[test]
+    fn group_name_is_bounded_and_has_a_fallback() {
+        assert_eq!(group_name(&"я".repeat(45)).chars().count(), 40);
+        assert_eq!(group_name("  Моя подписка  "), "Моя подписка");
+        assert_eq!(group_name("   "), "Подписка");
     }
 }

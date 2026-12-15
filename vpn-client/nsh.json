@@ -1,7 +1,7 @@
 {
   "name": "VPNClient",
   "id": "local.vpn-client.nativeshell",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "build": 1,
   "rust": "."
 }

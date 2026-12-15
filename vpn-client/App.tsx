@@ -6,17 +6,22 @@ import trayConnected from "./tray-connected.svg";
 import trayDisconnected from "./tray-disconnected.svg";
 
 type Profile = { kind: string; label: string; id?: string; server_id?: string; inbound_id?: number; email?: string; country?: string };
-type Item = { id: string; name: string; transport?: string; security?: string; added: boolean };
-type Subscription = { id: string; title: string; items: Item[] };
+type ProfileGroup = { id: string; name: string; members: string[]; subscription: boolean };
+type DetailField = { label: string; value: string; warning: boolean };
+type Details = { name: string; protocol: string; added_at: number; fields: DetailField[] };
 type Counters = { ts_ms: number; vpn: { up: number; down: number }; direct: { up: number; down: number } };
 type Traffic = { down: number; up: number; downRate: number | null; upRate: number | null };
 type Probe = { ms: number | null; udp: boolean; error: string | null };
-type Page = "profiles" | "subscriptions" | "settings";
+type Page = "profiles" | "settings";
 
 const buttonStyle = { backgroundColor: "#2c3947", padding: 10, borderRadius: 8 };
 const labelStyle = { color: "#ffffff" };
 function Button(props: { label: string; press: () => void }) {
   return <View role="button" onPress={props.press} style={buttonStyle}><Text style={labelStyle}>{props.label}</Text></View>;
+}
+function dateText(seconds: number) {
+  const d = new Date(seconds * 1000);
+  return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${d.getFullYear()}`;
 }
 function bytes(n: number) { return n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} ГБ` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} МБ` : n >= 1024 ? `${(n / 1024).toFixed(1)} КБ` : `${Math.round(n)} Б`; }
 function App() {
@@ -26,11 +31,14 @@ function App() {
     window.setBounds({ size: { width: 840, height: 780 } });
   }
   const profiles = signal<Profile[]>([]);
+  const groups = signal<ProfileGroup[]>([]);
+  const collapsed = signal<Record<string, boolean>>({});
+  const dragging = signal("");
   const selected = signal("");
   const page = signal<Page>("profiles");
   const status = signal("Загрузка…");
   const message = signal("");
-  const subscriptions = signal<Subscription[]>([]);
+  const details = signal<Details | null>(null);
   const entries = signal("");
   const bittorrent = signal(false);
   const log = signal<string | null>(null);
@@ -49,7 +57,79 @@ function App() {
   let lastConnected = false;
   let polling = false;
   let previous: Counters | null = null;
+  const groupHeights: Record<string, number> = {};
+  let dragId = "";
+  let dragStartPageY = 0;
+  let dragOrder: string[] = [];
+  let dragHeights: Record<string, number> = {};
+  let dragLastDy = 0;
+  let reorderBusy = false;
   function key(p: Profile) { return p.kind === "imported" ? `imported:${p.id}` : `${p.server_id}:${p.inbound_id}:${p.email}`; }
+  function dragOrderFor(dy: number, draggedId: string) {
+    const others = dragOrder.filter(id => id !== draggedId);
+    let before = 0;
+    for (const id of dragOrder) {
+      if (id === draggedId) break;
+      before += dragHeights[id] ?? 60;
+    }
+    const center = before + (dragHeights[draggedId] ?? 60) / 2 + dy;
+    let target = 0;
+    let cursor = 0;
+    for (const id of dragOrder) {
+      const height = dragHeights[id] ?? 60;
+      if (id !== draggedId && cursor + height / 2 < center) target++;
+      cursor += height;
+    }
+    others.splice(Math.max(0, Math.min(others.length, target)), 0, draggedId);
+    return others;
+  }
+  function applyGroupOrder(ids: string[]) {
+    const current = groups();
+    const byId = new Map(current.map(g => [g.id, g]));
+    const next = ids.map(id => byId.get(id)).filter((g): g is ProfileGroup => Boolean(g));
+    for (const g of current) if (!ids.includes(g.id)) next.push(g);
+    groups.set(next);
+  }
+  function startGroupDrag(id: string, pageY: number) {
+    if (reorderBusy) return;
+    dragId = id;
+    dragStartPageY = pageY;
+    dragLastDy = 0;
+    dragOrder = groups().map(g => g.id);
+    dragHeights = {};
+    for (const gid of dragOrder) dragHeights[gid] = groupHeights[gid] ?? 60;
+  }
+  function moveGroupDrag(pageY: number) {
+    if (!dragId) return;
+    // Updating a signal on grant would rebuild the handle before the first move and drop the gesture.
+    if (pageY !== dragStartPageY && dragging() !== dragId) dragging.set(dragId);
+    dragLastDy = pageY - dragStartPageY;
+    const ids = dragOrderFor(dragLastDy, dragId);
+    if (ids.join(",") !== groups().map(g => g.id).join(",")) applyGroupOrder(ids);
+  }
+  function endGroupDrag(pageY?: number) {
+    if (!dragId) return;
+    const id = dragId;
+    const start = dragOrder;
+    const dy = typeof pageY === "number" && Number.isFinite(pageY) ? pageY - dragStartPageY : dragLastDy;
+    dragLastDy = dy;
+    const ids = dragOrderFor(dy, id);
+    if (ids.join(",") !== groups().map(g => g.id).join(",")) applyGroupOrder(ids);
+    dragId = "";
+    dragging.set("");
+    const finalIds = groups().map(g => g.id);
+    if (finalIds.join(",") === start.join(",")) return;
+    reorderBusy = true;
+    void (async () => {
+      try {
+        const result = await Vpn.reorderGroups(JSON.stringify(finalIds));
+        if (result) { message.set(result); await refreshGroups(); }
+      } catch (error) {
+        message.set(`Ошибка: ${error}`);
+        await refreshGroups();
+      } finally { reorderBusy = false; }
+    })();
+  }
   async function refreshProfiles() {
     const data = JSON.parse(await Vpn.profiles());
     if (data.error) { message.set(`Ошибка: ${data.error}`); return; }
@@ -60,9 +140,13 @@ function App() {
       selected.set(first ? key(first) : ""); Vpn.selectProfile(JSON.stringify(first || {}));
     }
   }
+  // Windows does not draw flag emoji (pairs of regional indicators): they show as bare letters. Use a code instead.
   function flag(country?: string) {
     if (!country || !/^[a-z]{2}$/i.test(country)) return "";
-    return [...country.toUpperCase()].map(c => String.fromCodePoint(127397 + c.charCodeAt(0))).join("");
+    return `[${country.toUpperCase()}]`;
+  }
+  function textFlags(text: string) {
+    return text.replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, pair => `[${[...pair].map(c => String.fromCharCode(c.codePointAt(0)! - 0x1F1E6 + 65)).join("")}]`);
   }
   function refreshProbes() { probeResults.set(JSON.parse(Vpn.probeResults())); }
   async function refreshIp() {
@@ -105,9 +189,10 @@ function App() {
     previous = now;
     } finally { polling = false; }
   }
-  async function refreshSubscriptions() {
-    const data = JSON.parse(await Vpn.subscriptions());
-    if (data.error) message.set(`Ошибка: ${data.error}`); else subscriptions.set(data.subscriptions);
+  async function refreshGroups() {
+    const data = JSON.parse(await Vpn.profileGroups());
+    if (data.error) { message.set(`Ошибка: ${data.error}`); return; }
+    groups.set(data.groups);
   }
   async function openSettings() {
     settingsLoaded.set(false);
@@ -137,14 +222,21 @@ function App() {
     } else { selected.set(key(p)); Vpn.selectProfile(JSON.stringify(p)); }
     armed.set("");
   }
-  async function importClipboard() {
-    await run(async () => { message.set(await Vpn.import(await Clipboard.readText())); await refreshProfiles(); await refreshSubscriptions(); });
+  async function openDetails(p: Profile) {
+    if (!p.id) return;
+    await run(async () => {
+      const data = JSON.parse(await Vpn.profileDetails(p.id!));
+      if (data.error) message.set(`Ошибка: ${data.error}`); else details.set(data);
+    });
   }
-  async function action(action: string, id: string, item = "") {
-    await run(async () => { message.set(await Vpn.subscriptionAction(action, id, item)); armed.set(""); await refreshSubscriptions(); await refreshProfiles(); });
+  async function importClipboard() {
+    await run(async () => { message.set(await Vpn.import(await Clipboard.readText())); await refreshProfiles(); await refreshGroups(); });
+  }
+  async function groupAction(action: string, id: string) {
+    await run(async () => { message.set(await Vpn.subscriptionAction(action, id)); armed.set(""); await refreshProfiles(); await refreshGroups(); });
   }
   void Vpn.startControl().then(error => { if (error) message.set(error); });
-  void refreshStatus().then(() => { void refreshProfiles(); Vpn.startProbes(); refreshProbes(); });
+  void refreshStatus().then(() => { void refreshProfiles(); void refreshGroups(); Vpn.startProbes(); refreshProbes(); });
   setInterval(() => { void refreshStatus(); }, 1000);
   setInterval(refreshProbes, 5000);
   function Header() {
@@ -197,21 +289,83 @@ function App() {
         </View>;
   }
 
+  function profileRow(p: Profile) {
+    return <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 9, borderWidth: 1, borderColor: selected() === key(p) ? "#579e94" : "#263541", backgroundColor: selected() === key(p) ? "#203e40" : "#202d38", padding: 10, gap: 8 }}>
+      <View role="button" onPress={() => { void selectProfile(p); }} style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Text style={{ color: selected() === key(p) ? "#83d3c2" : "#566984", fontSize: 20 }}>{selected() === key(p) ? "◉" : "○"}</Text>
+        <View style={{ flex: 1, gap: 3 }}><Text style={{ color: "#f1f5ff", fontSize: 15 }}>{flag(p.country)} {textFlags(p.label.split(" · ")[0])}</Text><Text style={{ color: "#9baec8", fontSize: 12 }}>{textFlags(p.label.split(" · ").slice(1).join(" · "))}</Text></View>
+      </View>
+      <Text style={{ color: probeResults()[key(p)]?.ms == null ? "#ff858e" : probeResults()[key(p)].ms! < 150 ? "#62d6a0" : probeResults()[key(p)].ms! < 400 ? "#f4b860" : "#ff858e", fontSize: 12 }}>{!probeResults()[key(p)] ? "Проверка…" : probeResults()[key(p)].ms == null ? (probeResults()[key(p)].udp ? "● Нет ответа ICMP" : "● Недоступен") : `● ${probeResults()[key(p)].ms} мс${probeResults()[key(p)].udp ? " · ICMP" : ""}`}</Text>
+      {p.kind === "imported" && <View role="button" accessibilityLabel="Подробнее" onPress={() => { void openDetails(p); }}><Text style={{ color: "#99aac3", fontSize: 16 }}>ⓘ</Text></View>}
+      <View role="button" onPress={() => { if (armed() === key(p)) { void run(async () => { message.set(await Vpn.deleteProfile(JSON.stringify(p))); armed.set(""); await refreshProfiles(); }); } else armed.set(key(p)); }}><Text style={{ color: armed() === key(p) ? "#ff858e" : "#96a5b4" }}>{armed() === key(p) ? (p.kind === "server" ? "Убрать?" : "Точно?") : "×"}</Text></View>
+    </View>;
+  }
+
   function ServersPanel() {
+    function groupMembers(members: string[]) {
+      const found: Profile[] = [];
+      for (const member of members) {
+        const p = profiles().find(p => key(p) === member);
+        if (p) found.push(p);
+      }
+      return found;
+    }
+    function mainGroupId() {
+      return groups().find(g => g.name.trim().toLowerCase() === "main")?.id ?? "";
+    }
+    function ungroupedProfiles() {
+      const assigned = new Set(groups().flatMap(g => g.members));
+      return profiles().filter(p => !assigned.has(key(p)));
+    }
     return <View style={{ flex: 4, minWidth: 270, backgroundColor: "#19232d", borderWidth: 1, borderColor: "#303d49", borderRadius: 14, padding: 14, gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ color: "#f2f5ff", fontSize: 19, fontWeight: "bold" }}>Серверы · {profiles().length}</Text>
+          <Text style={{ color: dragging() ? "#83d3c2" : "#f2f5ff", fontSize: 19, fontWeight: "bold" }}>{dragging() ? "Перемещение группы…" : `Конфигурации · ${profiles().length}`}</Text>
           <View role="button" onPress={() => { Vpn.probeNow(); refreshProbes(); void refreshProfiles(); }}><Text style={{ color: "#99aac3", fontSize: 13 }}>Обновить пинги</Text></View>
         </View>
-        <Scroll style={{ flex: 1 }}><View style={{ gap: 8 }}>
-          {profiles().map(p => <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 9, borderWidth: 1, borderColor: selected() === key(p) ? "#579e94" : "#263541", backgroundColor: selected() === key(p) ? "#203e40" : "#202d38", padding: 10, gap: 8 }}>
-            <View role="button" onPress={() => { void selectProfile(p); }} style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <Text style={{ color: selected() === key(p) ? "#83d3c2" : "#566984", fontSize: 20 }}>{selected() === key(p) ? "◉" : "○"}</Text>
-              <View style={{ flex: 1, gap: 3 }}><Text style={{ color: "#f1f5ff", fontSize: 15 }}>{flag(p.country)} {p.label.split(" · ")[0]}</Text><Text style={{ color: "#9baec8", fontSize: 12 }}>{p.label.split(" · ").slice(1).join(" · ")}</Text></View>
-            </View>
-            <Text style={{ color: probeResults()[key(p)]?.ms == null ? "#ff858e" : probeResults()[key(p)].ms! < 150 ? "#62d6a0" : probeResults()[key(p)].ms! < 400 ? "#f4b860" : "#ff858e", fontSize: 12 }}>{!probeResults()[key(p)] ? "Проверка…" : probeResults()[key(p)].ms == null ? (probeResults()[key(p)].udp ? "● Нет ответа ICMP" : "● Недоступен") : `● ${probeResults()[key(p)].ms} мс${probeResults()[key(p)].udp ? " · ICMP" : ""}`}</Text>
-            <View role="button" onPress={() => { if (armed() === key(p)) { void run(async () => { message.set(await Vpn.deleteProfile(JSON.stringify(p))); armed.set(""); await refreshProfiles(); }); } else armed.set(key(p)); }}><Text style={{ color: armed() === key(p) ? "#ff858e" : "#96a5b4" }}>{armed() === key(p) ? (p.kind === "server" ? "Убрать?" : "Точно?") : "×"}</Text></View>
-          </View>)}
+        <Scroll style={{ flex: 1 }}><View style={{ gap: 10 }}>
+          {groups().map(group => {
+            const mainId = mainGroupId();
+            const members = groupMembers(group.members);
+            const visible = group.id === mainId ? [...members, ...ungroupedProfiles()] : members;
+            const isCollapsed = Boolean(collapsed()[group.id]);
+            return <View testID={`group-${group.id}`} onLayout={e => { groupHeights[group.id] = e.bounds.size.height; }} activeStyle={{ backgroundColor: "#203e40", borderColor: "#579e94" }} style={{ gap: 8, backgroundColor: "#141e28", borderWidth: 1, borderColor: "#263541", borderRadius: 10, padding: 9 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <View
+                  testID={`drag-${group.id}`}
+                  onStartShouldSetResponder={() => true}
+                  onResponderGrant={e => { startGroupDrag(group.id, e.pageY); return true; }}
+                  onResponderMove={e => { moveGroupDrag(e.pageY); }}
+                  onResponderRelease={e => { endGroupDrag(e.pageY); }}
+                  onResponderTerminate={e => { endGroupDrag(e.pageY); }}
+                  onResponderTerminationRequest={() => false}
+                  activeStyle={{ backgroundColor: "#2c3947", borderRadius: 6 }}
+                  style={{ paddingLeft: 2, paddingRight: 2, paddingTop: 4, paddingBottom: 4 }}
+                >
+                  <Text style={{ color: "#9aa9c0", fontSize: 16 }}>⠿</Text>
+                </View>
+                <View role="button" onPress={() => { collapsed.set({ ...collapsed(), [group.id]: !isCollapsed }); }} style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Text style={{ color: "#9aa9c0", fontSize: 13 }}>{isCollapsed ? "▸" : "▾"}</Text>
+                  <Text style={{ color: "#f2f5ff", fontSize: 16, fontWeight: "bold" }}>{group.name}</Text>
+                </View>
+                {group.subscription && <View role="button" onPress={() => { void groupAction("refresh", group.id); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Обновить</Text></View>}
+                {group.subscription && <View role="button" onPress={() => { if (armed() === group.id) void groupAction("delete", group.id); else armed.set(group.id); }}><Text style={{ color: "#ff777b", fontSize: 13 }}>{armed() === group.id ? "Точно?" : "Удалить"}</Text></View>}
+              </View>
+              {!isCollapsed && visible.map(p => profileRow(p))}
+              {!isCollapsed && visible.length === 0 && <Text style={{ color: "#99a8bf", fontSize: 13 }}>Нет конфигураций</Text>}
+            </View>;
+          })}
+          {(() => {
+            if (mainGroupId()) return null;
+            const ungrouped = ungroupedProfiles();
+            const isCollapsed = Boolean(collapsed()["ungrouped"]);
+            return ungrouped.length > 0 && <View style={{ gap: 8, backgroundColor: "#141e28", borderWidth: 1, borderColor: "#263541", borderRadius: 10, padding: 9 }}>
+              <View role="button" onPress={() => { collapsed.set({ ...collapsed(), ungrouped: !isCollapsed }); }} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Text style={{ color: "#9aa9c0", fontSize: 13 }}>{isCollapsed ? "▸" : "▾"}</Text>
+                <Text style={{ color: "#f2f5ff", fontSize: 16, fontWeight: "bold" }}>Без группы</Text>
+              </View>
+              {!isCollapsed && ungrouped.map(p => profileRow(p))}
+            </View>;
+          })()}
           {profiles().length === 0 && <Text style={{ color: "#a8c6e8" }}>Нет доступных профилей</Text>}
         </View></Scroll>
       </View>;
@@ -234,39 +388,37 @@ function App() {
     return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
       <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>
       <Button label="Импорт из буфера" press={() => { void importClipboard(); }} />
-      <Button label="Подписки" press={() => { page.set("subscriptions"); void refreshSubscriptions(); }} />
       <Button label="Настройки" press={() => { void openSettings(); }} />
     </View>;
   }
 
-  function SubscriptionsDialog() {
+  function DetailsDialog() {
+    const current = details()!;
     return <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "#000000aa", justifyContent: "center", alignItems: "center", padding: 16 }}>
-      <View style={{ width: "100%", maxWidth: 560, height: "100%", maxHeight: 640, backgroundColor: "#192133", borderColor: "#485b77", borderWidth: 1, borderRadius: 12, padding: 20, gap: 16 }}>
-        <Text style={{ color: "#f0f2fa", fontSize: 20, fontWeight: "bold" }}>Подписки</Text>
-        <Scroll style={{ flex: 1, minHeight: 0 }}><View style={{ gap: 12 }}>
-          {subscriptions().length === 0 && <Text style={{ color: "#99a8bf", fontSize: 13 }}>Подписок пока нет. Скопируйте HTTPS-ссылку и нажмите «Импорт из буфера» в главном окне.</Text>}
-          {subscriptions().map(sub => <View style={{ backgroundColor: "#0b1931", borderWidth: 1, borderColor: "#455976", borderRadius: 8, padding: 12, gap: 8 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingBottom: 6 }}>
-              <Text style={{ color: "#f0f2fa", fontSize: 16, fontWeight: "bold", flex: 1 }}>{sub.title || "Подписка"}</Text>
-              <View role="button" onPress={() => { void action("refresh", sub.id); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Обновить</Text></View>
-              <View role="button" onPress={() => { if (armed() === sub.id) void action("delete", sub.id); else armed.set(sub.id); }}><Text style={{ color: "#ff777b", fontSize: 13 }}>{armed() === sub.id ? "Точно?" : "Удалить"}</Text></View>
-            </View>
-            {(sub.items || []).length === 0 && <Text style={{ color: "#99a8bf", fontSize: 13 }}>В подписке нет поддерживаемых конфигураций.</Text>}
-            {(sub.items || []).map(item => <View style={{ flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: "#192133", borderRadius: 7, padding: 9, minHeight: 50 }}>
-              <View style={{ flex: 1, gap: 4, minWidth: 0 }}><Text style={{ color: "#f0f2fa", fontSize: 15 }}>{item.name || "Конфигурация"}</Text><Text style={{ color: "#99a8bf", fontSize: 12 }}>{[item.transport, item.security].filter(Boolean).join(" · ") || "—"}</Text></View>
-              {item.added ? <Text style={{ color: "#99a8bf", fontSize: 13 }}>✓ в списке</Text> : <View role="button" onPress={() => { void action("add", sub.id, item.id); }} style={{ backgroundColor: "#5a98f7", paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, borderRadius: 7 }}><Text style={{ color: "#0b1931", fontSize: 13 }}>Добавить</Text></View>}
-            </View>)}
+      <View style={{ width: "100%", maxWidth: 560, backgroundColor: "#192133", borderColor: "#485b77", borderWidth: 1, borderRadius: 12, padding: 20, gap: 12 }}>
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: "#f0f2fa", fontSize: 20, fontWeight: "bold" }}>{textFlags(current.name)}</Text>
+          <Text style={{ color: "#99a8bf", fontSize: 13 }}>{current.protocol}{current.added_at ? ` · добавлена ${dateText(current.added_at)}` : ""}</Text>
+        </View>
+        {/* No Scroll here: a flex child inside a sized panel collapsed to zero height, so the rows were not visible. */}
+        <View style={{ gap: 4 }}>
+          {current.fields.map(field => <View style={{ flexDirection: "row", gap: 12, backgroundColor: "#0b1931", borderRadius: 7, paddingLeft: 9, paddingRight: 9, paddingTop: 6, paddingBottom: 6 }}>
+            <Text style={{ color: "#99a8bf", fontSize: 13, width: 170 }}>{field.label}</Text>
+            <Text style={{ color: field.warning ? "#ffb77a" : "#f0f2fa", fontSize: 13, flex: 1 }}>{field.value}</Text>
           </View>)}
-        </View></Scroll>
+          {current.fields.length === 0 && <Text style={{ color: "#99a8bf", fontSize: 13 }}>Параметры этой конфигурации не распознаны.</Text>}
+        </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-          <Text style={{ color: "#99a8bf", fontSize: 12, flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>
-          <View role="button" onPress={() => { page.set("profiles"); armed.set(""); }} style={{ padding: 8 }}><Text style={{ color: "#99a8bf", fontSize: 14 }}>Закрыть</Text></View>
+          <Text style={{ color: "#99a8bf", fontSize: 12, flex: 1 }}>Ключи, пароли и UUID здесь не показываются.</Text>
+          <View role="button" onPress={() => { details.set(null); }} style={{ padding: 8 }}><Text style={{ color: "#99a8bf", fontSize: 14 }}>Закрыть</Text></View>
         </View>
       </View>
     </View>;
   }
 
-  return <View style={{ flex: 1, backgroundColor: "#10171e", padding: 16, gap: 12 }}>
+  // Reordering the group list replaces the handle's view, so its responder events stop after the first move;
+  // the stable root touch handlers keep the drag alive and finish it on release.
+  return <View onTouchMove={e => { moveGroupDrag(e.pageY); }} onTouchEnd={e => { endGroupDrag(e.pageY); }} onTouchCancel={e => { endGroupDrag(e.pageY); }} onMouseMove={e => { moveGroupDrag(e.pagePosition.y); }} onMouseUp={e => { endGroupDrag(e.pagePosition.y); }} style={{ flex: 1, backgroundColor: "#10171e", padding: 16, gap: 12 }}>
     <Header />
     {page() !== "settings" && <View style={{ flex: 1, flexDirection: "row", gap: 12, minHeight: 0 }}>
       <View style={{ flex: 5, gap: 10, minWidth: 0 }}>
@@ -278,7 +430,7 @@ function App() {
     {page() === "settings" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => { page.set("profiles"); void refreshProfiles(); }} /></View>}
     {page() === "settings" && <SettingsPanel />}
     <Footer />
-    {page() === "subscriptions" && <SubscriptionsDialog />}
+    {details() && <DetailsDialog />}
   </View>;
 }
 mount(App);

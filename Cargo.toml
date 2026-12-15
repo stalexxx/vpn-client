@@ -1,10 +1,10 @@
 [package]
 name = "vpn-core"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 
 [workspace]
-members = ["src-tauri", "gpui-client"]
+members = ["legacy-tauri-client", "legacy-gpui-client"]
 default-members = ["."]
 exclude = ["vendor/xattr"]
 resolver = "2"

@@ -316,6 +316,73 @@ fn import_profiles_at(
     write_imported(path, &items)?;
     Ok(added)
 }
+/// Imports a subscription's links in order under one locked write. A link that is already imported
+/// keeps its existing profile (id and name untouched); new profiles take `name` when valid.
+/// Returns the imported profile ids in input order.
+pub(crate) fn import_subscription_links_at(
+    path: &std::path::Path,
+    items: &[(String, String)],
+) -> Result<Vec<String>, String> {
+    let _guard = IMPORT_LOCK
+        .lock()
+        .map_err(|_| "Не удалось заблокировать список импортированных конфигураций")?;
+    let mut profiles = read_imported(path)?;
+    let mut ids = Vec::with_capacity(items.len());
+    let mut added = false;
+    for (raw_link, name) in items {
+        let link = normalise_share_link(raw_link.clone());
+        if let Some(existing) = profiles.iter().find(|p| p.share_link == link) {
+            ids.push(existing.id.clone());
+            continue;
+        }
+        if crate::profile::vless_config(&link, 10808).is_err() {
+            continue;
+        }
+        let chosen = valid_import_name(name)
+            .ok()
+            .or_else(|| {
+                let host = url::Url::parse(&link).ok()?.host_str()?.to_owned();
+                valid_import_name(&host).ok()
+            })
+            .unwrap_or_else(|| "Импорт".to_owned());
+        let item = ImportedProfile {
+            id: new_server_id()?,
+            name: chosen,
+            share_link: link,
+            added_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            awg_source: None,
+        };
+        ids.push(item.id.clone());
+        profiles.push(item);
+        added = true;
+    }
+    if added {
+        write_imported(path, &profiles)?;
+    }
+    Ok(ids)
+}
+/// Deletes every imported profile whose id is in `ids` under one locked write; unknown ids are ignored.
+pub(crate) fn delete_imported_profiles_at(
+    path: &std::path::Path,
+    ids: &[String],
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let _guard = IMPORT_LOCK
+        .lock()
+        .map_err(|_| "Не удалось заблокировать список импортированных конфигураций")?;
+    let mut profiles = read_imported(path)?;
+    let before = profiles.len();
+    profiles.retain(|p| !ids.iter().any(|id| id == &p.id));
+    if profiles.len() != before {
+        write_imported(path, &profiles)?;
+    }
+    Ok(())
+}
 pub fn import_profiles(text: &str, name: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
     import_profiles_with(
         &imported_path()?,
@@ -383,7 +450,8 @@ pub fn delete_imported_profile(id: &str) -> Result<(), String> {
     update_imported(&imported_path()?, id, |items, i| {
         items.remove(i);
         Ok(())
-    })
+    })?;
+    groups::remove_profile_group_member(&format!("imported:{id}"))
 }
 /// Find a VLESS/XHTTP relay among imported configurations.
 pub fn imported_relay_link(exclude_id: &str) -> Result<Option<String>, String> {
@@ -430,6 +498,131 @@ pub fn imported_share_link(id: &str) -> Result<String, String> {
         .find(|item| item.id == id)
         .map(|item| item.share_link)
         .ok_or_else(|| "Конфигурация не найдена".into())
+}
+
+/// Details of one imported configuration for the UI: a named, allowlisted subset of its fields.
+/// The link never leaves this function. UUIDs, passwords, obfuscation passwords and AWG keys are not listed.
+pub fn imported_profile_details(id: &str) -> Result<serde_json::Value, String> {
+    if !valid_server_id(id) {
+        return Err("Некорректный идентификатор конфигурации".into());
+    }
+    let _guard = IMPORT_LOCK
+        .lock()
+        .map_err(|_| "Не удалось заблокировать список импортированных конфигураций")?;
+    let item = read_imported(&imported_path()?)?
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or("Конфигурация не найдена")?;
+    Ok(profile_details(&item))
+}
+
+/// (label, value, warning)
+type DetailRow = (&'static str, String, bool);
+
+/// Query parameters of a vless/hysteria2 link that are safe to show, in display order.
+const LINK_PARAMS: &[(&str, &str)] = &[
+    ("Безопасность", "security"),
+    ("Шифрование", "encryption"),
+    ("SNI", "sni"),
+    ("Отпечаток (fp)", "fp"),
+    ("ALPN", "alpn"),
+    ("Flow", "flow"),
+    ("Путь", "path"),
+    ("Host", "host"),
+    ("Режим XHTTP", "mode"),
+    ("gRPC serviceName", "serviceName"),
+    ("Reality publicKey (pbk)", "pbk"),
+    ("Reality shortId (sid)", "sid"),
+    ("Reality spiderX (spx)", "spx"),
+    ("Obfuscation", "obfs"),
+];
+
+/// AmneziaWG settings that are safe to show. PrivateKey and PresharedKey are never listed.
+const AWG_KEYS: &[&str] = &[
+    "Endpoint", "Address", "DNS", "MTU", "AllowedIPs", "Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2",
+    "H3", "H4",
+];
+
+fn profile_details(item: &ImportedProfile) -> serde_json::Value {
+    let (protocol, rows) = match url::Url::parse(&item.share_link) {
+        Ok(url) if url.scheme() == "awg" => ("AmneziaWG", awg_rows(&item.share_link)),
+        Ok(url) => (protocol_name(url.scheme()), link_rows(&url)),
+        Err(_) => ("—", Vec::new()),
+    };
+    serde_json::json!({
+        "id": item.id,
+        "name": item.name,
+        "added_at": item.added_at,
+        "protocol": protocol,
+        "fields": rows
+            .into_iter()
+            .map(|(label, value, warning)| serde_json::json!({"label": label, "value": value, "warning": warning}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn protocol_name(scheme: &str) -> &'static str {
+    match scheme {
+        "vless" => "VLESS",
+        "hysteria2" => "Hysteria 2",
+        "socks5" => "SOCKS5",
+        _ => "—",
+    }
+}
+
+fn link_rows(url: &url::Url) -> Vec<DetailRow> {
+    let param = |name: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
+    let mut rows: Vec<DetailRow> = vec![(
+        "Сервер",
+        format!("{}:{}", url.host_str().unwrap_or(""), url.port().unwrap_or(443)),
+        false,
+    )];
+    if url.scheme() == "vless" {
+        rows.push(("Транспорт", param("type").unwrap_or_else(|| "tcp".into()), false));
+    }
+    for &(label, name) in LINK_PARAMS {
+        if let Some(value) = param(name) {
+            rows.push((label, value, false));
+        }
+    }
+    if url.scheme() == "hysteria2" || param("security").as_deref() == Some("tls") {
+        // The last value wins, as in the import checks.
+        let insecure = ["insecure", "allowInsecure"].iter().any(|name| {
+            url.query_pairs()
+                .filter(|(k, _)| k == name)
+                .last()
+                .is_some_and(|(_, v)| matches!(v.as_ref(), "1" | "true"))
+        });
+        rows.push(if insecure {
+            ("Проверка TLS", "отключена: сертификат сервера не проверяется".into(), true)
+        } else {
+            ("Проверка TLS", "включена".into(), false)
+        });
+    }
+    rows
+}
+
+fn awg_rows(link: &str) -> Vec<DetailRow> {
+    let Ok(conf) = crate::awglink::link_to_conf(link) else {
+        return Vec::new();
+    };
+    let mut values: std::collections::HashMap<&str, String> = Default::default();
+    for line in conf.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if let Some(&name) = AWG_KEYS.iter().find(|&&name| name == key.trim()) {
+            values.entry(name).or_insert_with(|| value.trim().to_owned());
+        }
+    }
+    AWG_KEYS
+        .iter()
+        .filter_map(|&name| values.remove(name).map(|value| (name, value, false)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -509,6 +702,49 @@ mod tests {
             let link = format!("hy2://secret@example.com:443/{query}");
             let added = import_profiles_at(&path, &link, None).unwrap();
             assert_eq!(added[0]["insecure"], expected);
+        }
+    }
+
+    #[test]
+    fn profile_details_show_named_fields_and_never_secrets() {
+        const UUID: &str = "11111111-2222-3333-4444-555555555555";
+        const HY_PASSWORD: &str = "hy-secret-password";
+        const OBFS_PASSWORD: &str = "obfs-secret-password";
+        const AWG_CONF: &str = "[Interface]\nPrivateKey = cGxlYXNlLWRvLW5vdC11c2UtdGhpcy1rZXktMDAwMDA=\nAddress = 10.8.1.2/32\nDNS = 1.1.1.1\nMTU = 1280\nJc = 4\nJmin = 50\nJmax = 1000\nS1 = 94\nS2 = 125\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n\n[Peer]\nPublicKey = cGxlYXNlLWRvLW5vdC11c2UtdGhpcy1rZXktMDAwMDA=\nPresharedKey = cGxlYXNlLWRvLW5vdC11c2UtdGhpcy1rZXktMDAwMDA=\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 203.0.113.5:47821\nPersistentKeepalive = 25\n";
+        let awg_link = crate::awglink::conf_to_link(AWG_CONF, Some("AWG")).unwrap();
+        let cases: Vec<(String, Vec<&str>)> = vec![
+            (
+                format!("vless://{UUID}@a.example.com:443?type=tcp&security=tls&flow=xtls-rprx-vision&fp=edge&sni=a.example.com&alpn=h2&encryption=none&allowInsecure=0&insecure=0#One"),
+                vec!["VLESS", "a.example.com:443", "xtls-rprx-vision", "включена"],
+            ),
+            (
+                format!("vless://{UUID}@r.example.com:443?type=xhttp&security=reality&sni=r.example.com&fp=chrome&pbk=RealityPublicKeyExample&sid=ab12&mode=auto&path=%2Fx#R"),
+                vec!["r.example.com:443", "RealityPublicKeyExample", "ab12", "Режим XHTTP"],
+            ),
+            (
+                format!("hysteria2://{HY_PASSWORD}@hy.example.com:443/?sni=hy.example.com&obfs=salamander&obfs-password={OBFS_PASSWORD}&insecure=1#Hy"),
+                vec!["Hysteria 2", "hy.example.com:443", "salamander", "отключена"],
+            ),
+            (
+                awg_link,
+                vec!["AmneziaWG", "203.0.113.5:47821", "10.8.1.2/32", "Jc", "MTU"],
+            ),
+        ];
+        for (link, expected) in cases {
+            let item = ImportedProfile {
+                id: "0".repeat(32),
+                name: "Test".into(),
+                share_link: link,
+                added_at: 1_700_000_000,
+                awg_source: None,
+            };
+            let text = profile_details(&item).to_string();
+            for secret in [UUID, HY_PASSWORD, OBFS_PASSWORD, "PrivateKey", "cGxlYXNl"] {
+                assert!(!text.contains(secret), "{secret} leaked: {text}");
+            }
+            for needle in expected {
+                assert!(text.contains(needle), "missing {needle}: {text}");
+            }
         }
     }
 

@@ -6,7 +6,7 @@
 
 ## Версии
 
-- Десктоп: три `Cargo.toml` (`vpn-core`, `src-tauri`, `gpui-client`) + `tauri.conf.json` + lockfile руками. Подробная процедура сверки версий — раздел «Версии» ниже.
+- Десктоп: три `Cargo.toml` (`vpn-core`, `legacy-tauri-client`, `legacy-gpui-client`) + `tauri.conf.json` + lockfile руками. Подробная процедура сверки версий — раздел «Версии» ниже.
 - Android: независимая версия `0.1.x` (`versionCode` строго растёт, `versionName` — `-PvName`).
 - Теги: десктоп — `v<версия>` (совпадает с версией пакетов), Android — `android-<версия>`.
 
@@ -57,21 +57,21 @@ gh release create android-0.1.1 /tmp/VPNClient-0.1.1.apk \
 ## macOS
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer scripts/build-gpui-pkg.sh  # dist/LegacyVPNClient-GPUI-<версия>.pkg
-scripts/build-pkg.sh [каталог]                                                      # dist/LegacyVPNClient-Tauri-<версия>.pkg
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer scripts/build-legacy-gpui-pkg.sh  # dist/LegacyVPNClient-GPUI-<версия>.pkg
+scripts/build-legacy-tauri-pkg.sh [каталог]                                                      # dist/LegacyVPNClient-Tauri-<версия>.pkg
 ```
 
-- `build-gpui-pkg.sh` требует полный Xcode (иначе `xcrun: unable to find utility "metal"`), версия берётся из `gpui-client/Cargo.toml`.
-- `build-pkg.sh` (исходный Tauri-клиент) читает версию из `src-tauri/Cargo.toml`; поддерживает `TARGET=`, `UNIVERSAL=1 XRAY_X86_64=`, `XRAY_BIN=`, `GEO_DIR=`.
+- `build-legacy-gpui-pkg.sh` требует полный Xcode (иначе `xcrun: unable to find utility "metal"`), версия берётся из `legacy-gpui-client/Cargo.toml`.
+- `build-legacy-tauri-pkg.sh` (исходный Tauri-клиент) читает версию из `legacy-tauri-client/Cargo.toml`; поддерживает `TARGET=`, `UNIVERSAL=1 XRAY_X86_64=`, `XRAY_BIN=`, `GEO_DIR=`.
 - Установка: `sudo installer -pkg dist/… -target /`. Запускать приложение только из `/Applications`: helper доверяет root-owned бандлу и не работает из `target/`.
-- `scripts/build-nsh-pkg.sh` собирает основной клиент: `dist/VPNClient-<версия>.pkg`.
+- `scripts/build-vpn-pkg.sh` собирает основной клиент: `dist/VPNClient-<версия>.pkg`.
 
 ## Windows и Linux
 
 ```sh
-scripts/build-nsh-win.sh    # MSI и ZIP Native Shell; нужны wixl и makensis
-scripts/build-win.sh        # dist/LegacyVPNClient-Tauri-Windows-<версия>.zip + dist/LegacyVPNClient-Tauri-Setup-<версия>.exe
-scripts/build-linux-deb.sh  # на Linux-машине: dist/vpn-client_<версия>_amd64.deb
+scripts/build-vpn-win.sh    # MSI и ZIP Native Shell; нужны wixl и makensis
+scripts/build-legacy-tauri-win.sh        # dist/LegacyVPNClient-Tauri-Windows-<версия>.zip + dist/LegacyVPNClient-Tauri-Setup-<версия>.exe
+scripts/build-legacy-gpui-linux-deb.sh  # на Linux-машине: dist/vpn-client_<версия>_amd64.deb
 ```
 
 Для кросс-сборки Windows с macOS нужны `rustup target add x86_64-pc-windows-gnu` и `brew install mingw-w64`; Xray и wintun кешируются в `dist/.win`.
@@ -88,13 +88,13 @@ gh release create v0.4.1 \
 
 ## Версии: сверка десктопа
 
-Источники, которые обязаны совпадать: `Cargo.toml:3` (`vpn-core`), `src-tauri/Cargo.toml:3`, `gpui-client/Cargo.toml:3`, `src-tauri/tauri.conf.json:4` (равна версии `src-tauri`). Lockfile правятся руками: `Cargo.lock` (3 вхождения), `src-tauri/Cargo.lock` (2), `gpui-client/Cargo.lock` (2).
+Источники, которые обязаны совпадать: `Cargo.toml:3` (`vpn-core`), `legacy-tauri-client/Cargo.toml:3`, `legacy-gpui-client/Cargo.toml:3`, `legacy-tauri-client/tauri.conf.json:4` (равна версии `legacy-tauri-client`). Lockfile правятся руками: `Cargo.lock` (3 вхождения), `legacy-tauri-client/Cargo.lock` (2), `legacy-gpui-client/Cargo.lock` (2).
 
 Проверки из корня:
 
 ```sh
 git grep -n '0\.4\.0'                                                     # старое значение — пусто
-jq -r .version src-tauri/tauri.conf.json
+jq -r .version legacy-tauri-client/tauri.conf.json
 cargo metadata --no-deps --offline --format-version 1 \
   | jq -r '.packages[] | "\(.name) \(.version)"' | grep -E '^vpn-'
 cargo metadata --locked --offline --format-version 1 > /dev/null && echo lock-ok

@@ -148,6 +148,14 @@ impl Vpn {
 
         }).await
     }
+    /// Read-only details of one imported configuration: named fields, never its secrets.
+    pub async fn profile_details(id: String) -> String {
+        background(move || match vpn_core::imported_profile_details(&id) {
+            Ok(details) => details.to_string(),
+            Err(error) => serde_json::json!({"error": error}).to_string(),
+        })
+        .await
+    }
     pub async fn status() -> String {
         #[cfg(windows)]
         { return if windows::status() { "Подключено" } else { "Отключено" }.into(); }
@@ -221,8 +229,12 @@ impl Vpn {
                 return "Ошибка: буфер пуст".into();
             }
             let result = if let Some(url) = vpn_core::subscription::subscription_url(&text) {
-                vpn_core::subscription::add_subscription(url)
-                    .map(|_| "Подписка сохранена".to_string())
+                vpn_core::subscription::add_subscription_group(url).map(|summary| {
+                    format!(
+                        "Подписка добавлена: {} конфигураций",
+                        summary["items"].as_array().map_or(0, Vec::len)
+                    )
+                })
             } else {
                 vpn_core::import_profiles(&text, None)
                     .map(|v| format!("Импортировано конфигураций: {}", v.len()))
@@ -249,30 +261,63 @@ impl Vpn {
         })
         .await
     }
-    /// List saved subscriptions without exposing their URLs.
-    pub async fn subscriptions() -> String {
-        background(move || match vpn_core::subscription::list_subscriptions() {
-            Ok(items) => serde_json::json!({"subscriptions": items}).to_string(),
-            Err(e) => serde_json::json!({"error": e}).to_string(),
+    /// List profile groups and whether each is backed by a saved subscription; never exposes URLs or links.
+    pub async fn profile_groups() -> String {
+        background(move || {
+            let result = (|| -> Result<Vec<serde_json::Value>, String> {
+                let subscriptions = vpn_core::subscription::list_subscriptions()?;
+                let ids: std::collections::HashSet<String> = subscriptions
+                    .iter()
+                    .filter_map(|s| s["id"].as_str().map(str::to_owned))
+                    .collect();
+                Ok(vpn_core::groups::list_profile_groups()?
+                    .into_iter()
+                    .map(|group| {
+                        let subscription = ids.contains(&group.id);
+                        serde_json::json!({
+                            "id": group.id,
+                            "name": group.name,
+                            "members": group.members,
+                            "subscription": subscription,
+                        })
+                    })
+                    .collect())
+            })();
+            match result {
+                Ok(groups) => serde_json::json!({"groups": groups}).to_string(),
+                Err(e) => serde_json::json!({"error": e}).to_string(),
+            }
         })
         .await
     }
-    /// Refresh or remove a subscription, or add one of its configurations.
-    pub async fn subscription_action(action: String, id: String, item: String) -> String {
+    /// Refresh or remove a subscription group with all its configurations.
+    pub async fn subscription_action(action: String, id: String) -> String {
         background(move || {
             let result = match action.as_str() {
                 "refresh" => {
-                    vpn_core::subscription::refresh_subscription(&id).map(|_| "Подписка обновлена")
+                    vpn_core::subscription::refresh_subscription_group(&id)
+                        .map(|_| "Подписка обновлена")
                 }
-                "delete" => {
-                    vpn_core::subscription::delete_subscription(&id).map(|_| "Подписка удалена")
-                }
-                "add" => vpn_core::subscription::add_subscription_item(&id, &item)
-                    .map(|_| "Конфигурация добавлена"),
+                "delete" => vpn_core::subscription::delete_subscription_group(&id)
+                    .map(|_| "Подписка удалена"),
                 _ => Err("Неизвестное действие".into()),
             };
             result
                 .map(str::to_owned)
+                .unwrap_or_else(|e| format!("Ошибка: {e}"))
+        })
+        .await
+    }
+    /// Reorder profile groups; `ids` is a JSON array of group ids.
+    pub async fn reorder_groups(ids: String) -> String {
+        background(move || {
+            let result = (|| -> Result<(), String> {
+                let ids: Vec<String> = serde_json::from_str(&ids)
+                    .map_err(|_| "Некорректный список групп".to_string())?;
+                vpn_core::groups::reorder_profile_groups(&ids)
+            })();
+            result
+                .map(|_| String::new())
                 .unwrap_or_else(|e| format!("Ошибка: {e}"))
         })
         .await
@@ -364,10 +409,12 @@ impl Vpn {
     pub async fn import(_text: String) -> String { "Импорт доступен только в установленном клиенте".into() }
     /// Profile management requires the installed native client.
     pub async fn delete_profile(_profile: String) -> String { "Управление профилями доступно только в установленном клиенте".into() }
-    /// Return an empty subscription list for the browser UI.
-    pub async fn subscriptions() -> String { "{\"subscriptions\":[]}".into() }
+    /// Return an empty group list for the browser UI.
+    pub async fn profile_groups() -> String { "{\"groups\":[]}".into() }
     /// Subscription management requires the installed native client.
-    pub async fn subscription_action(_action: String, _id: String, _item: String) -> String { "Управление подписками доступно только в установленном клиенте".into() }
+    pub async fn subscription_action(_action: String, _id: String) -> String { "Управление подписками доступно только в установленном клиенте".into() }
+    /// Group reordering requires the installed native client.
+    pub async fn reorder_groups(_ids: String) -> String { "Управление группами доступно только в установленном клиенте".into() }
     /// Return empty browser settings.
     pub async fn settings() -> String { "{\"bypass\":{\"entries\":[],\"bittorrent\":false},\"log\":null}".into() }
     /// Settings are stored by the installed native client.

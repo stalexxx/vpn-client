@@ -1,25 +1,21 @@
 #!/bin/bash
 # Build an installable VPNClient-<version>.pkg.
 #
-#   scripts/build-pkg.sh [output-dir]      # default: ./dist, host architecture
-#   TARGET=x86_64-apple-darwin XRAY_BIN=/path/to/xray scripts/build-pkg.sh
-#   UNIVERSAL=1 XRAY_X86_64=/path/to/xray-x86_64 scripts/build-pkg.sh
+#   scripts/build-legacy-tauri-pkg.sh [output-dir]      # default: ./dist, host architecture
+#   TARGET=x86_64-apple-darwin XRAY_BIN=/path/to/xray scripts/build-legacy-tauri-pkg.sh
+#   UNIVERSAL=1 XRAY_X86_64=/path/to/xray-x86_64 scripts/build-legacy-tauri-pkg.sh
 #
 # The helper only trusts a root-owned bundle, so the app must be installed from
 # this .pkg (payload is owned by root:wheel), never run from target/.
-# Xray is taken from $XRAY_BIN; prefer the locally downloaded release if available.
+# Xray is taken from $XRAY_BIN (default: ~/Applications/Xray/xray).
 # GEO_DIR=/dir/with/geoip.dat+geosite.dat adds the databases that geoip:/geosite: exclusions need.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/dist}"
-if [ -z "${XRAY_BIN:-}" ] && [ -x "$ROOT/dist/xray-26.11.9/xray" ]; then
-  XRAY_BIN="$ROOT/dist/xray-26.11.9/xray"
-  GEO_DIR="${GEO_DIR:-$ROOT/dist/xray-26.11.9}"
-fi
 XRAY_BIN="${XRAY_BIN:-$HOME/Applications/Xray/xray}"
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/src-tauri/Cargo.toml" | head -1)"
-[ -n "$VERSION" ] || { echo "cannot read version from src-tauri/Cargo.toml" >&2; exit 1; }
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/legacy-tauri-client/Cargo.toml" | head -1)"
+[ -n "$VERSION" ] || { echo "cannot read version from legacy-tauri-client/Cargo.toml" >&2; exit 1; }
 [ -x "$XRAY_BIN" ] || { echo "xray not found: $XRAY_BIN (set XRAY_BIN)" >&2; exit 1; }
 
 echo "== building $VERSION"
@@ -29,10 +25,10 @@ if [ "${UNIVERSAL:-0}" = 1 ]; then
   [ -x "${XRAY_X86_64:-}" ] || { echo "UNIVERSAL=1 needs XRAY_X86_64" >&2; exit 1; }
   for t in aarch64-apple-darwin x86_64-apple-darwin; do
     (cd "$ROOT" && cargo build --release --target "$t" --bin vpn-tun-helper --bin vpn-core)
-    (cd "$ROOT/gpui-client" && cargo build --release --target "$t")
+    (cd "$ROOT/legacy-tauri-client" && cargo build --release --target "$t" --features tauri/custom-protocol)
   done
   mkdir -p "$STAGE/bin"
-  lipo -create -output "$STAGE/bin/app" "$ROOT/target/aarch64-apple-darwin/release/vpn-gpui" "$ROOT/target/x86_64-apple-darwin/release/vpn-gpui"
+  lipo -create -output "$STAGE/bin/app" "$ROOT/target/aarch64-apple-darwin/release/vpn-desktop" "$ROOT/target/x86_64-apple-darwin/release/vpn-desktop"
   lipo -create -output "$STAGE/bin/helper" "$ROOT/target/aarch64-apple-darwin/release/vpn-tun-helper" "$ROOT/target/x86_64-apple-darwin/release/vpn-tun-helper"
   lipo -create -output "$STAGE/bin/mcp" "$ROOT/target/aarch64-apple-darwin/release/vpn-core" "$ROOT/target/x86_64-apple-darwin/release/vpn-core"
   lipo -create -output "$STAGE/bin/xray" "$XRAY_BIN" "$XRAY_X86_64"
@@ -42,12 +38,12 @@ else
   TARGET_ARGS=(); [ -z "$TARGET" ] || TARGET_ARGS=(--target "$TARGET")
   # ${arr[@]+...} keeps an empty array from tripping `set -u` on bash 3.2 (macOS /bin/bash).
   (cd "$ROOT" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} --bin vpn-tun-helper --bin vpn-core)
-  (cd "$ROOT/gpui-client" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"})
+  (cd "$ROOT/legacy-tauri-client" && cargo build --release ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} --features tauri/custom-protocol)
   TARGET_DIR="${TARGET:+$TARGET/}"
-  APP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-gpui"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
+  APP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-desktop"; HELPER_BIN="$ROOT/target/${TARGET_DIR}release/vpn-tun-helper"; MCP_BIN="$ROOT/target/${TARGET_DIR}release/vpn-core"; XRAY_OUT="$XRAY_BIN"
 fi
 
-APP="$STAGE/root/Applications/LegacyVPNClientGPUI.app"
+APP="$STAGE/root/Applications/LegacyVPNClientTauri.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$OUT"
 cp "$APP_BIN" "$APP/Contents/MacOS/VPNClient"
 cp "$HELPER_BIN" "$APP/Contents/Helpers/vpn-tun-helper"
@@ -64,7 +60,6 @@ fi
 chmod 755 "$APP/Contents/Helpers/awgsocks"
 mkdir -p "$APP/Contents/Resources"
 cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-cp "$ROOT/gpui-client/assets/globe.png" "$APP/Contents/Resources/globe.png"
 # Domain/IP lists for geosite:/geoip: exclusions (from the official Xray release archive).
 if [ -n "${GEO_DIR:-}" ]; then
   mkdir -p "$APP/Contents/Resources"
@@ -81,9 +76,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.vpn-client.gpui</string>
+	<string>local.vpn-client.app</string>
 	<key>CFBundleName</key>
-	<string>Legacy VPN Client GPUI</string>
+	<string>Legacy VPN Client Tauri</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -101,8 +96,8 @@ EOF
 codesign --force --sign - "$APP/Contents/Helpers/xray" "$APP/Contents/Helpers/awgsocks" "$APP/Contents/Helpers/vpn-tun-helper" "$APP/Contents/Helpers/vpn-mcp"
 codesign --force --sign - "$APP"
 
-PKG="$OUT/LegacyVPNClient-GPUI-$VERSION.pkg"
-pkgbuild --root "$STAGE/root" --identifier local.vpn-client.gpui-package --version "$VERSION" \
+PKG="$OUT/LegacyVPNClient-Tauri-$VERSION.pkg"
+pkgbuild --root "$STAGE/root" --identifier local.vpn-client --version "$VERSION" \
   --install-location / --ownership recommended "$PKG"
 echo "== $PKG"
 shasum -a 256 "$PKG"

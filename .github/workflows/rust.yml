@@ -20,18 +20,18 @@ jobs:
       - name: Test core
         run: cargo test
       - name: Test desktop
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path legacy-tauri-client/Cargo.toml
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - uses: taiki-e/install-action@cargo-audit
       - name: Audit dependencies
         run: |
           cargo audit
-          cargo audit --file src-tauri/Cargo.lock
+          cargo audit --file legacy-tauri-client/Cargo.lock
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Check desktop
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+        run: cargo check --manifest-path legacy-tauri-client/Cargo.toml
