@@ -39,6 +39,8 @@ function App() {
   const status = signal("Загрузка…");
   const message = signal("");
   const details = signal<Details | null>(null);
+  const routingDialog = signal<{ id: string; title: string } | null>(null);
+  const routingText = signal("");
   const entries = signal("");
   const bittorrent = signal(false);
   const log = signal<string | null>(null);
@@ -229,6 +231,23 @@ function App() {
       if (data.error) message.set(`Ошибка: ${data.error}`); else details.set(data);
     });
   }
+  async function openRouting(id: string, title: string) {
+    await run(async () => {
+      const data = JSON.parse(await Vpn.subscriptionRouting(id));
+      if (data.error) { message.set(`Ошибка: ${data.error}`); return; }
+      routingText.set(data.routing ? JSON.stringify(data.routing, null, 2) : "");
+      routingDialog.set({ id, title });
+    });
+  }
+  async function saveRouting(clear: boolean) {
+    const current = routingDialog();
+    if (!current) return;
+    await run(async () => {
+      const result = await Vpn.setSubscriptionRouting(current.id, clear ? "" : routingText());
+      message.set(result);
+      if (!result.startsWith("Ошибка")) routingDialog.set(null);
+    });
+  }
   async function importClipboard() {
     await run(async () => { message.set(await Vpn.import(await Clipboard.readText())); await refreshProfiles(); await refreshGroups(); });
   }
@@ -347,9 +366,12 @@ function App() {
                   <Text style={{ color: "#9aa9c0", fontSize: 13 }}>{isCollapsed ? "▸" : "▾"}</Text>
                   <Text style={{ color: "#f2f5ff", fontSize: 16, fontWeight: "bold" }}>{group.name}</Text>
                 </View>
-                {group.subscription && <View role="button" onPress={() => { void groupAction("refresh", group.id); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Обновить</Text></View>}
-                {group.subscription && <View role="button" onPress={() => { if (armed() === group.id) void groupAction("delete", group.id); else armed.set(group.id); }}><Text style={{ color: "#ff777b", fontSize: 13 }}>{armed() === group.id ? "Точно?" : "Удалить"}</Text></View>}
               </View>
+              {group.subscription && <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 12 }}>
+                <View role="button" onPress={() => { void groupAction("refresh", group.id); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Обновить</Text></View>
+                <View role="button" onPress={() => { void openRouting(group.id, group.name); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Маршрутизация</Text></View>
+                <View role="button" onPress={() => { if (armed() === group.id) void groupAction("delete", group.id); else armed.set(group.id); }}><Text style={{ color: "#ff777b", fontSize: 13 }}>{armed() === group.id ? "Точно?" : "Удалить"}</Text></View>
+              </View>}
               {!isCollapsed && visible.map(p => profileRow(p))}
               {!isCollapsed && visible.length === 0 && <Text style={{ color: "#99a8bf", fontSize: 13 }}>Нет конфигураций</Text>}
             </View>;
@@ -392,6 +414,26 @@ function App() {
     </View>;
   }
 
+  function RoutingDialog() {
+    const current = routingDialog()!;
+    return <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "#000000aa", justifyContent: "center", alignItems: "center", padding: 16 }}>
+      <View style={{ width: "100%", maxWidth: 620, backgroundColor: "#192133", borderColor: "#485b77", borderWidth: 1, borderRadius: 12, padding: 20, gap: 12 }}>
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: "#f0f2fa", fontSize: 20, fontWeight: "bold" }}>Маршрутизация подписки</Text>
+          <Text style={{ color: "#99a8bf", fontSize: 13 }}>{textFlags(current.title)}</Text>
+        </View>
+        <Text style={{ color: "#99a8bf", fontSize: 12 }}>Блок Xray для этой подписки. Если он задан, он заменяет общий routing и исключения. Пустое поле — использовать общий routing. Обновление подписки заменит блок.</Text>
+        <Input multiline value={routingText()} onChange={e => routingText.set(e.value)} placeholder={'{\n  "address": "https://77.88.8.8/dns-query",\n  "domains": ["domain:ru"]\n}'} style={{ color: "#ffffff", backgroundColor: "#14243c", padding: 10, minHeight: 240 }} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <Button label="Сохранить" press={() => { void saveRouting(false); }} />
+          <Button label="Использовать общий" press={() => { void saveRouting(true); }} />
+          <View style={{ flex: 1 }} />
+          <View role="button" onPress={() => { routingDialog.set(null); }} style={{ padding: 8 }}><Text style={{ color: "#99a8bf", fontSize: 14 }}>Закрыть</Text></View>
+        </View>
+      </View>
+    </View>;
+  }
+
   function DetailsDialog() {
     const current = details()!;
     return <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "#000000aa", justifyContent: "center", alignItems: "center", padding: 16 }}>
@@ -431,6 +473,7 @@ function App() {
     {page() === "settings" && <SettingsPanel />}
     <Footer />
     {details() && <DetailsDialog />}
+    {routingDialog() && <RoutingDialog />}
   </View>;
 }
 mount(App);

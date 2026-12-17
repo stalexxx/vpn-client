@@ -142,3 +142,39 @@ test("merges ungrouped profiles into main and shows drag feedback", async () => 
   expect(texts).not.toContain("Без группы");
   expect(texts.some(t => t.includes("solo.example.com"))).toBe(true);
 });
+
+test("opens subscription routing, saves edits and can clear it", async () => {
+  const saved: string[] = [];
+  const profiles: any[] = [];
+  const groups = [
+    { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Подписка", members: [], subscription: true },
+  ];
+  const app = await open("./App.tsx", {
+    modules: {
+      "vpnclient/native": {
+        "Vpn.profiles": () => JSON.stringify({ profiles }),
+        "Vpn.profileGroups": () => JSON.stringify({ groups }),
+        "Vpn.subscriptionRouting": (_id: string) => JSON.stringify({
+          routing: { address: "https://77.88.8.8/dns-query", domains: ["domain:ru"] },
+        }),
+        "Vpn.setSubscriptionRouting": (_id: string, routing: string) => {
+          saved.push(routing);
+          return "Маршрутизация сохранена; применится при следующем подключении";
+        },
+      },
+    },
+  });
+  await app.press("Маршрутизация");
+  await app.waitUntil(() => app.texts().includes("Маршрутизация подписки"));
+  expect(app.texts()).toContain("Использовать общий");
+  await app.press("Сохранить");
+  await app.waitUntil(() => saved.length === 1);
+  expect(saved[0]).toContain("https://77.88.8.8/dns-query");
+  expect(saved[0]).toContain("domain:ru");
+  await app.waitUntil(() => !app.texts().includes("Маршрутизация подписки"));
+  await app.press("Маршрутизация");
+  await app.waitUntil(() => app.texts().includes("Маршрутизация подписки"));
+  await app.press("Использовать общий");
+  await app.waitUntil(() => saved.length === 2);
+  expect(saved[1]).toBe("");
+});

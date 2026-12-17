@@ -1,10 +1,12 @@
 //! Подписка: https-ссылка, по которой приходит список конфигураций (открытым текстом или в base64).
 
+use crate::profile::RoutingBlock;
 use base64::{
     engine::general_purpose::{STANDARD_PAD_INDIFFERENT, URL_SAFE_PAD_INDIFFERENT},
     Engine,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::HashSet,
     io::Read,
@@ -43,20 +45,154 @@ pub fn subscription_url(text: &str) -> Option<&str> {
 /// Downloads a subscription and returns its decoded text. The URL is a secret and never appears in errors,
 /// so the messages here are fixed and reqwest's own error text is not forwarded.
 pub fn fetch_subscription(url: &str) -> Result<String, String> {
-    fetch_subscription_with_title(url).map(|(text, _)| text)
+    fetch_subscription_with_title(url).map(|(text, _, _)| text)
 }
 
-/// Like `fetch_subscription`, also returning the decoded `profile-title` header when the server sends one.
-fn fetch_subscription_with_title(url: &str) -> Result<(String, Option<String>), String> {
-    let (body, title) = fetch_with_user_agent(url, SUBSCRIPTION_USER_AGENT)?;
+/// Like `fetch_subscription`, also returning the decoded `profile-title` header and the subscription routing block.
+fn fetch_subscription_with_title(
+    url: &str,
+) -> Result<(String, Option<String>, Option<RoutingBlock>), String> {
+    let (body, title, header_routing) = fetch_with_user_agent(url, SUBSCRIPTION_USER_AGENT)?;
+    let header_block = header_routing.as_deref().and_then(parse_happ_routing);
+    let mut routing = merge_routing(parse_routing_json(&body), header_block);
     if body.trim_start().starts_with('[') || body.trim_start().starts_with('{') {
-        let (fallback, fallback_title) = fetch_with_user_agent(url, "vpn-client/1.0")?;
-        return Ok((decode_subscription(&fallback)?, fallback_title.or(title)));
+        let (fallback, fallback_title, fallback_routing) =
+            fetch_with_user_agent(url, "vpn-client/1.0")?;
+        if routing.is_none() {
+            routing = merge_routing(
+                parse_routing_json(&fallback),
+                fallback_routing.as_deref().and_then(parse_happ_routing),
+            );
+        }
+        return Ok((
+            decode_subscription(&fallback)?,
+            fallback_title.or(title),
+            routing,
+        ));
     }
-    Ok((decode_subscription(&body)?, title))
+    Ok((decode_subscription(&body)?, title, routing))
 }
 
-fn fetch_with_user_agent(url: &str, user_agent: &str) -> Result<(String, Option<String>), String> {
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Extract the routing/DNS block from an Xray JSON config (or an array of them, taking the first with a block).
+fn parse_routing_json(body: &str) -> Option<RoutingBlock> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let configs = match &value {
+        Value::Array(items) => items.as_slice(),
+        Value::Object(_) => std::slice::from_ref(&value),
+        _ => return None,
+    };
+    for config in configs {
+        let mut block = RoutingBlock::default();
+        if let Some(servers) = config["dns"]["servers"].as_array() {
+            for server in servers {
+                let domains = strings(server.get("domains"));
+                if !domains.is_empty() {
+                    block.domains = domains;
+                    block.address = server["address"].as_str().unwrap_or("").trim().to_owned();
+                    break;
+                }
+            }
+        }
+        if let Some(routing) = config.get("routing") {
+            block.domain_strategy = routing["domainStrategy"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if let Some(rules) = routing["rules"].as_array() {
+                for rule in rules {
+                    if rule["outboundTag"].as_str() != Some("direct") {
+                        continue;
+                    }
+                    let domains = strings(rule.get("domain"));
+                    if !domains.is_empty() {
+                        for domain in domains {
+                            if !block.domains.contains(&domain) {
+                                block.domains.push(domain);
+                            }
+                        }
+                    }
+                    for ip in strings(rule.get("ip")) {
+                        if !block.ips.contains(&ip) {
+                            block.ips.push(ip);
+                        }
+                    }
+                }
+            }
+        }
+        if !block.is_empty() {
+            return Some(block);
+        }
+    }
+    None
+}
+
+/// Parse the `routing: happ://routing/onadd/<base64url JSON>` response header.
+fn parse_happ_routing(header: &str) -> Option<RoutingBlock> {
+    let encoded = header.trim().strip_prefix("happ://routing/onadd/")?;
+    let bytes = URL_SAFE_PAD_INDIFFERENT.decode(encoded.trim()).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let block = RoutingBlock {
+        address: String::new(),
+        domains: strings(value.get("DirectSites")),
+        ips: strings(value.get("DirectIp")),
+        domain_strategy: value["DomainStrategy"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+    };
+    (!block.is_empty()).then_some(block)
+}
+
+/// Merge a header block into a JSON block, filling missing fields and adding any extra direct domains/IPs.
+fn merge_routing(
+    primary: Option<RoutingBlock>,
+    header: Option<RoutingBlock>,
+) -> Option<RoutingBlock> {
+    match (primary, header) {
+        (None, other) | (other, None) => other,
+        (Some(mut a), Some(b)) => {
+            if a.address.is_empty() {
+                a.address = b.address;
+            }
+            for domain in b.domains {
+                if !a.domains.contains(&domain) {
+                    a.domains.push(domain);
+                }
+            }
+            for ip in b.ips {
+                if !a.ips.contains(&ip) {
+                    a.ips.push(ip);
+                }
+            }
+            if a.domain_strategy.is_empty() {
+                a.domain_strategy = b.domain_strategy;
+            }
+            Some(a)
+        }
+    }
+}
+
+fn fetch_with_user_agent(
+    url: &str,
+    user_agent: &str,
+) -> Result<(String, Option<String>, Option<String>), String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(SUBSCRIPTION_TIMEOUT)
         .user_agent(user_agent)
@@ -85,9 +221,14 @@ fn fetch_with_user_agent(url: &str, user_agent: &str) -> Result<(String, Option<
         .get("profile-title")
         .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
         .and_then(profile_title);
+    let routing = response
+        .headers()
+        .get("routing")
+        .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
+        .map(str::to_owned);
     let bytes = read_limited(response, MAX_SUBSCRIPTION_BYTES)?;
     let text = String::from_utf8(bytes).map_err(|_| "Подписка не в кодировке UTF-8".to_owned())?;
-    Ok((text, title))
+    Ok((text, title, routing))
 }
 
 /// The `profile-title` header is plain text, or `base64:<text>` when the name is not ASCII.
@@ -121,6 +262,8 @@ struct StoredSubscription {
     title: String,
     updated_at: u64,
     items: Vec<StoredItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routing: Option<RoutingBlock>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -239,17 +382,20 @@ fn store_fetch(
     url: &str,
     body: &str,
     header: Option<String>,
+    routing: Option<RoutingBlock>,
 ) -> Result<usize, String> {
     let previous = index.map(|i| subs[i].items.clone()).unwrap_or_default();
     let items = parse_items(body, &previous)?;
     let title = resolve_title(header, url);
     let updated_at = now_secs();
+    let routing = routing.and_then(|block| block.validated().ok());
     match index {
         Some(i) => {
             let sub = &mut subs[i];
             sub.items = items;
             sub.title = title;
             sub.updated_at = updated_at;
+            sub.routing = routing;
             Ok(i)
         }
         None => {
@@ -259,6 +405,7 @@ fn store_fetch(
                 title,
                 updated_at,
                 items,
+                routing,
             });
             Ok(subs.len() - 1)
         }
@@ -311,15 +458,15 @@ fn add_subscription_at(
     path: &Path,
     imported: &Path,
     url: &str,
-    fetch: impl FnOnce(&str) -> Result<(String, Option<String>), String>,
+    fetch: impl FnOnce(&str) -> Result<(String, Option<String>, Option<RoutingBlock>), String>,
 ) -> Result<serde_json::Value, String> {
     let url = checked_url(url)?;
-    let (body, header) = fetch(url)?;
+    let (body, header, routing) = fetch(url)?;
     let sub = {
         let _guard = lock_subscriptions()?;
         let mut subs = read_subscriptions(path)?;
         let index = subs.iter().position(|s| s.url == url);
-        let at = store_fetch(&mut subs, index, url, &body, header)?;
+        let at = store_fetch(&mut subs, index, url, &body, header, routing)?;
         write_subscriptions(path, &subs)?;
         subs[at].clone()
     };
@@ -341,7 +488,7 @@ fn refresh_subscription_at(
     path: &Path,
     imported: &Path,
     id: &str,
-    fetch: impl FnOnce(&str) -> Result<(String, Option<String>), String>,
+    fetch: impl FnOnce(&str) -> Result<(String, Option<String>, Option<RoutingBlock>), String>,
 ) -> Result<serde_json::Value, String> {
     if !crate::valid_server_id(id) {
         return Err(BAD_ID.to_owned());
@@ -354,12 +501,12 @@ fn refresh_subscription_at(
             .map(|s| s.url)
             .ok_or(NOT_FOUND)?
     };
-    let (body, header) = fetch(&url)?;
+    let (body, header, routing) = fetch(&url)?;
     let sub = {
         let _guard = lock_subscriptions()?;
         let mut subs = read_subscriptions(path)?;
         let index = subs.iter().position(|s| s.id == id).ok_or(NOT_FOUND)?;
-        let at = store_fetch(&mut subs, Some(index), &url, &body, header)?;
+        let at = store_fetch(&mut subs, Some(index), &url, &body, header, routing)?;
         write_subscriptions(path, &subs)?;
         subs[at].clone()
     };
@@ -399,10 +546,7 @@ fn sync_subscription_group(
         .map(|item| (item.link.clone(), item.name.clone()))
         .collect();
     let ids = crate::import_subscription_links_at(imported, &items)?;
-    let members: Vec<String> = ids
-        .iter()
-        .map(|id| format!("imported:{id}"))
-        .collect();
+    let members: Vec<String> = ids.iter().map(|id| format!("imported:{id}")).collect();
     crate::groups::upsert_at(groups_path, &sub.id, &group_name(&sub.title), &members)?;
     let current: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let stale: Vec<String> = old_members
@@ -431,15 +575,15 @@ fn add_subscription_group_at(
     imported: &Path,
     groups_path: &Path,
     url: &str,
-    fetch: impl FnOnce(&str) -> Result<(String, Option<String>), String>,
+    fetch: impl FnOnce(&str) -> Result<(String, Option<String>, Option<RoutingBlock>), String>,
 ) -> Result<serde_json::Value, String> {
     let url = checked_url(url)?;
-    let (body, header) = fetch(url)?;
+    let (body, header, routing) = fetch(url)?;
     let sub = {
         let _guard = lock_subscriptions()?;
         let mut subs = read_subscriptions(path)?;
         let index = subs.iter().position(|s| s.url == url);
-        let at = store_fetch(&mut subs, index, url, &body, header)?;
+        let at = store_fetch(&mut subs, index, url, &body, header, routing)?;
         write_subscriptions(path, &subs)?;
         subs[at].clone()
     };
@@ -464,7 +608,7 @@ fn refresh_subscription_group_at(
     imported: &Path,
     groups_path: &Path,
     id: &str,
-    fetch: impl FnOnce(&str) -> Result<(String, Option<String>), String>,
+    fetch: impl FnOnce(&str) -> Result<(String, Option<String>, Option<RoutingBlock>), String>,
 ) -> Result<serde_json::Value, String> {
     if !crate::valid_server_id(id) {
         return Err(BAD_ID.to_owned());
@@ -477,12 +621,12 @@ fn refresh_subscription_group_at(
             .map(|s| s.url)
             .ok_or(NOT_FOUND)?
     };
-    let (body, header) = fetch(&url)?;
+    let (body, header, routing) = fetch(&url)?;
     let sub = {
         let _guard = lock_subscriptions()?;
         let mut subs = read_subscriptions(path)?;
         let index = subs.iter().position(|s| s.id == id).ok_or(NOT_FOUND)?;
-        let at = store_fetch(&mut subs, Some(index), &url, &body, header)?;
+        let at = store_fetch(&mut subs, Some(index), &url, &body, header, routing)?;
         write_subscriptions(path, &subs)?;
         subs[at].clone()
     };
@@ -530,11 +674,7 @@ fn delete_subscription_group_at(
             group
                 .members
                 .into_iter()
-                .filter_map(|member| {
-                    member
-                        .strip_prefix("imported:")
-                        .map(str::to_owned)
-                })
+                .filter_map(|member| member.strip_prefix("imported:").map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default();
@@ -556,6 +696,74 @@ fn list_subscriptions_at(path: &Path, imported: &Path) -> Result<Vec<serde_json:
         .iter()
         .map(|sub| subscription_summary(sub, &imported))
         .collect())
+}
+
+/// The stored routing block of a subscription, or `None` when it uses the client's base routing.
+pub fn subscription_routing(id: &str) -> Result<Option<RoutingBlock>, String> {
+    if !crate::valid_server_id(id) {
+        return Err(BAD_ID.to_owned());
+    }
+    let _guard = lock_subscriptions()?;
+    let subs = read_subscriptions(&subscriptions_path()?)?;
+    Ok(subs
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or(NOT_FOUND)?
+        .routing)
+}
+
+/// Save (or clear, with `None`) the routing block a subscription overrides the base routing with.
+pub fn set_subscription_routing(id: &str, routing: Option<RoutingBlock>) -> Result<(), String> {
+    if !crate::valid_server_id(id) {
+        return Err(BAD_ID.to_owned());
+    }
+    let routing = match routing {
+        Some(block) => Some(block.validated()?),
+        None => None,
+    };
+    let path = subscriptions_path()?;
+    let _guard = lock_subscriptions()?;
+    let mut subs = read_subscriptions(&path)?;
+    let sub = subs.iter_mut().find(|s| s.id == id).ok_or(NOT_FOUND)?;
+    sub.routing = routing;
+    write_subscriptions(&path, &subs)
+}
+
+/// The routing override for an imported profile: the block of the subscription group that contains it.
+pub fn routing_for_profile(profile_id: &str) -> Result<Option<RoutingBlock>, String> {
+    routing_for_profile_at(
+        profile_id,
+        &subscriptions_path()?,
+        &crate::groups::groups_path()?,
+    )
+}
+
+fn routing_for_profile_at(
+    profile_id: &str,
+    subs_path: &Path,
+    groups_path: &Path,
+) -> Result<Option<RoutingBlock>, String> {
+    if !crate::valid_server_id(profile_id) {
+        return Err("Некорректный идентификатор конфигурации".to_owned());
+    }
+    let member = format!("imported:{profile_id}");
+    let group_id = crate::groups::list_at(groups_path)?
+        .into_iter()
+        .find(|group| group.members.iter().any(|m| m == &member))
+        .map(|group| group.id);
+    let Some(group_id) = group_id else {
+        return Ok(None);
+    };
+    let _guard = lock_subscriptions()?;
+    let subs = read_subscriptions(subs_path)?;
+    let block = subs
+        .into_iter()
+        .find(|s| s.id == group_id)
+        .and_then(|s| s.routing);
+    Ok(match block {
+        Some(block) => Some(block.validated()?),
+        None => None,
+    })
 }
 
 /// Removes a subscription. The main list is never touched.
@@ -702,9 +910,9 @@ mod tests {
     fn fake(
         body: &str,
         title: Option<&str>,
-    ) -> impl FnOnce(&str) -> Result<(String, Option<String>), String> {
+    ) -> impl FnOnce(&str) -> Result<(String, Option<String>, Option<RoutingBlock>), String> {
         let (body, title) = (body.to_owned(), title.map(str::to_owned));
-        move |_: &str| Ok((body, title))
+        move |_: &str| Ok((body, title, None))
     }
 
     fn stores(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -922,7 +1130,7 @@ mod tests {
         // The fetch runs with no lock held, so it can delete the subscription itself without deadlocking.
         let result = refresh_subscription_at(&subs, &imported, &sub_id, |_: &str| {
             delete_subscription_at(&subs, &sub_id).unwrap();
-            Ok((XHTTP_LINK.to_owned(), None))
+            Ok((XHTTP_LINK.to_owned(), None, None))
         });
         assert!(result.unwrap_err().contains("не найдена"));
         assert!(list_subscriptions_at(&subs, &imported).unwrap().is_empty());
@@ -936,7 +1144,7 @@ mod tests {
             &subs,
             &imported,
             "http://sub.example.com/TOKEN",
-            |_: &str| -> Result<(String, Option<String>), String> {
+            |_: &str| -> Result<(String, Option<String>, Option<RoutingBlock>), String> {
                 panic!("fetched a plain http subscription")
             },
         )
@@ -1046,27 +1254,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (subs, imported) = stores(&dir);
         let groups = group_store(&dir);
-        let summary = add_subscription_group_at(
-            &subs,
-            &imported,
-            &groups,
-            SUB_URL,
-            fake(TCP_LINK, None),
-        )
-        .unwrap();
+        let summary =
+            add_subscription_group_at(&subs, &imported, &groups, SUB_URL, fake(TCP_LINK, None))
+                .unwrap();
         let id = summary["id"].as_str().unwrap().to_owned();
         let groups_before = fs::read(&groups).unwrap();
         let imported_before = fs::read(&imported).unwrap();
         let subs_before = fs::read(&subs).unwrap();
         for body in [format!("{BAD_LINK}\nhello"), String::new()] {
-            let err = refresh_subscription_group_at(
-                &subs,
-                &imported,
-                &groups,
-                &id,
-                fake(&body, None),
-            )
-            .unwrap_err();
+            let err =
+                refresh_subscription_group_at(&subs, &imported, &groups, &id, fake(&body, None))
+                    .unwrap_err();
             assert!(err.contains("конфигураций"), "{err}");
             assert_eq!(fs::read(&groups).unwrap(), groups_before);
             assert_eq!(fs::read(&imported).unwrap(), imported_before);
@@ -1115,7 +1313,14 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         let listed = list_subscriptions_at(&subs, &imported).unwrap();
-        assert_eq!(listed[0]["items"].as_array().unwrap().iter().all(|i| i["added"] == true), true);
+        assert_eq!(
+            listed[0]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|i| i["added"] == true),
+            true
+        );
     }
 
     #[test]
@@ -1160,9 +1365,11 @@ mod tests {
         assert_eq!(remaining_profiles.len(), 1);
         assert_eq!(remaining_profiles[0].id, other_profile.id);
         // Deleting again reports not found and touches nothing.
-        assert!(delete_subscription_group_at(&subs, &imported, &groups, &sub_id)
-            .unwrap_err()
-            .contains("не найдена"));
+        assert!(
+            delete_subscription_group_at(&subs, &imported, &groups, &sub_id)
+                .unwrap_err()
+                .contains("не найдена")
+        );
         assert_eq!(crate::groups::list_at(&groups).unwrap().len(), 1);
         assert_eq!(read_imported(&imported).unwrap().len(), 1);
     }
@@ -1203,5 +1410,59 @@ mod tests {
         assert_eq!(group_name(&"я".repeat(45)).chars().count(), 40);
         assert_eq!(group_name("  Моя подписка  "), "Моя подписка");
         assert_eq!(group_name("   "), "Подписка");
+    }
+    #[test]
+    fn extracts_routing_block_from_json_body_and_happ_header() {
+        let body = r#"[{"dns":{"servers":[{"address":"https://77.88.8.8/dns-query","domains":["domain:ru","domain:vk.com"]},{"address":"https://8.8.8.8/dns-query"}]},"routing":{"domainStrategy":"IPIfNonMatch","rules":[{"type":"field","domain":["domain:ru","domain:vk.com"],"outboundTag":"direct"},{"type":"field","ip":["geoip:private","geoip:ru"],"outboundTag":"direct"},{"type":"field","network":"tcp,udp","outboundTag":"proxy"}]}}]"#;
+        let block = parse_routing_json(body).unwrap();
+        assert_eq!(block.address, "https://77.88.8.8/dns-query");
+        assert_eq!(block.domains, vec!["domain:ru", "domain:vk.com"]);
+        assert_eq!(block.ips, vec!["geoip:private", "geoip:ru"]);
+        assert_eq!(block.domain_strategy, "IPIfNonMatch");
+        let header = format!(
+            "happ://routing/onadd/{}",
+            URL_SAFE_NO_PAD.encode(r#"{"DirectIp":["geoip:private","geoip:ru"],"DirectSites":["domain:ru"],"DomainStrategy":"IPIfNonMatch"}"#)
+        );
+        let from_header = parse_happ_routing(&header).unwrap();
+        assert_eq!(from_header.domains, vec!["domain:ru"]);
+        assert_eq!(from_header.ips, vec!["geoip:private", "geoip:ru"]);
+        assert_eq!(from_header.domain_strategy, "IPIfNonMatch");
+        assert!(parse_routing_json("[]").is_none());
+        assert!(parse_happ_routing("https://evil.example").is_none());
+    }
+
+    #[test]
+    fn subscription_routing_can_be_viewed_edited_and_found_by_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subs, imported) = stores(&dir);
+        let groups = group_store(&dir);
+        let block = RoutingBlock {
+            address: "https://77.88.8.8/dns-query".into(),
+            domains: vec!["domain:ru".into()],
+            ips: vec!["geoip:ru".into()],
+            domain_strategy: "IPIfNonMatch".into(),
+        };
+        let fetched = block.clone();
+        let summary =
+            add_subscription_group_at(&subs, &imported, &groups, SUB_URL, move |_: &str| {
+                Ok((TCP_LINK.to_owned(), None, Some(fetched.clone())))
+            })
+            .unwrap();
+        let sub_id = summary["id"].as_str().unwrap().to_owned();
+        let profile = read_imported(&imported).unwrap().remove(0);
+        // Stored block is returned as-is for the UI.
+        let _guard = lock_subscriptions().unwrap();
+        let stored = read_subscriptions(&subs).unwrap().remove(0);
+        drop(_guard);
+        assert_eq!(stored.routing.as_ref(), Some(&block));
+        // Routing lookup resolves the subscription group that contains the profile.
+        crate::groups::upsert_at(&groups, &sub_id, "Sub", &[member_key(&profile.id)]).unwrap();
+        // Use temporary paths without touching the real user paths.
+        let found = routing_for_profile_at(&profile.id, &subs, &groups).unwrap();
+        assert_eq!(found, Some(block.clone()));
+        assert_eq!(
+            routing_for_profile_at(&"f".repeat(32), &subs, &groups).unwrap(),
+            None
+        );
     }
 }

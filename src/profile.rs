@@ -918,6 +918,104 @@ impl Bypass {
     }
 }
 
+/// A subscription-provided routing/DNS block: domains and IP lists that go directly, plus the DNS server
+/// used for those domains. When present it replaces the generated base routing (global bypass settings).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingBlock {
+    /// DNS server address for `domains`, e.g. `https://77.88.8.8/dns-query`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// Xray domain matchers routed directly and resolved through `address`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
+    /// IPs/CIDRs/`geoip:` lists routed directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
+    /// Xray domain strategy (default: `IPIfNonMatch`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain_strategy: String,
+}
+impl RoutingBlock {
+    pub fn is_empty(&self) -> bool {
+        self.address.trim().is_empty()
+            && self.domains.is_empty()
+            && self.ips.is_empty()
+            && self.domain_strategy.trim().is_empty()
+    }
+    /// Trim, de-duplicate and validate the block before storing or applying it.
+    pub fn validated(self) -> Result<RoutingBlock, String> {
+        let address = self.address.trim().to_owned();
+        if !address.is_empty() {
+            if address.len() > 512 || address.chars().any(char::is_control) {
+                return Err("Некорректный адрес DNS-сервера".into());
+            }
+            if url::Url::parse(&address).is_err() || !address.contains("://") {
+                return Err("Некорректный адрес DNS-сервера".into());
+            }
+        }
+        let clean = |items: Vec<String>,
+                     what: &str,
+                     check: fn(&str) -> bool|
+         -> Result<Vec<String>, String> {
+            let mut out: Vec<String> = Vec::new();
+            for raw in items {
+                let item = raw.trim().to_owned();
+                if item.is_empty() {
+                    continue;
+                }
+                if !check(&item) {
+                    return Err(format!(
+                        "Некорректная запись в {what}: {}",
+                        item.chars().take(60).collect::<String>()
+                    ));
+                }
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+            if out.len() > 1000 {
+                return Err(format!("Слишком много записей в {what} (максимум 1000)"));
+            }
+            Ok(out)
+        };
+        let valid_domain_matcher = |e: &str| {
+            e.len() <= 256
+                && !e.chars().any(|c| c.is_whitespace() || c.is_control())
+                && (valid_geo(e)
+                    || e.starts_with("domain:")
+                    || e.starts_with("full:")
+                    || e.starts_with("keyword:")
+                    || e.starts_with("regexp:")
+                    || valid_domain(e)
+                    || valid_wildcard(e))
+        };
+        let valid_ip_matcher = |e: &str| {
+            e.len() <= 256
+                && !e.chars().any(|c| c.is_whitespace() || c.is_control())
+                && (valid_ip_or_cidr(e) || e.starts_with("geoip:"))
+        };
+        let domains = clean(self.domains, "доменах", valid_domain_matcher)?;
+        let ips = clean(self.ips, "IP-адресах", valid_ip_matcher)?;
+        let domain_strategy = self.domain_strategy.trim().to_owned();
+        if !domain_strategy.is_empty()
+            && !["AsIs", "IPIfNonMatch", "IPOnDemand"].contains(&domain_strategy.as_str())
+        {
+            return Err("Стратегия доменов: AsIs, IPIfNonMatch или IPOnDemand".into());
+        }
+        let block = RoutingBlock {
+            address,
+            domains,
+            ips,
+            domain_strategy,
+        };
+        if block.is_empty() {
+            return Err("Блок маршрутизации пуст".into());
+        }
+        Ok(block)
+    }
+}
+
 /// Build a full-system TUN config, optionally dialing a Hysteria 2 outbound
 /// through an established VLESS/XHTTP relay for networks that block UDP.
 pub fn vless_tun_config_with_relay(
@@ -979,6 +1077,19 @@ pub fn vless_tun_config_with_options(
     verbose: bool,
     api: Option<&ApiListen>,
     bypass: &Bypass,
+) -> Result<Value, String> {
+    vless_tun_config_with_routing(link, interface, relay_link, verbose, api, bypass, None)
+}
+
+/// Like `vless_tun_config_with_options`, but a subscription routing block replaces the base bypass routing.
+pub fn vless_tun_config_with_routing(
+    link: &str,
+    interface: &str,
+    relay_link: Option<&str>,
+    verbose: bool,
+    api: Option<&ApiListen>,
+    bypass: &Bypass,
+    routing: Option<&RoutingBlock>,
 ) -> Result<Value, String> {
     let macos_name =
         interface.starts_with("utun") && interface[4..].chars().all(|c| c.is_ascii_digit());
@@ -1047,8 +1158,57 @@ pub fn vless_tun_config_with_options(
         .as_array_mut()
         .ok_or("Invalid outbound config")?
         .push(json!({"tag": "direct", "protocol": "freedom"}));
-    let bypass = bypass.clone().validated()?;
     let mut rules: Vec<Value> = Vec::new();
+    if let Some(routing) = routing {
+        let routing = routing.clone().validated()?;
+        if !routing.domains.is_empty() {
+            // Domains going direct must be dialed by name over IPv4, the same as the base bypass routing.
+            config["inbounds"][0]["sniffing"]["routeOnly"] = json!(false);
+            if let Some(direct) = config["outbounds"]
+                .as_array_mut()
+                .and_then(|o| o.iter_mut().find(|o| o["tag"] == "direct"))
+            {
+                direct["settings"] = json!({"domainStrategy": "UseIPv4"});
+            }
+            let mut servers: Vec<Value> = Vec::new();
+            if !routing.address.is_empty() {
+                servers.push(json!({"address": routing.address, "domains": routing.domains}));
+            }
+            servers.push(json!("tcp://1.1.1.1"));
+            servers.push(json!("tcp://1.0.0.1"));
+            config["dns"] = json!({"servers": servers, "queryStrategy": "UseIPv4"});
+            // Direct DNS queries for the fallback/servers themselves.
+            rules.push(json!({"type": "field", "ip": ["1.1.1.1", "1.0.0.1"], "port": "53", "network": "tcp", "outboundTag": "direct"}));
+            if let Ok(url) = url::Url::parse(&routing.address) {
+                if let Some(host) = url
+                    .host_str()
+                    .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+                {
+                    rules.push(json!({"type": "field", "ip": [host.to_string()], "port": "443", "network": "tcp", "outboundTag": "direct"}));
+                }
+            }
+            rules
+                .push(json!({"type": "field", "domain": routing.domains, "outboundTag": "direct"}));
+        } else if !routing.address.is_empty() {
+            config["dns"] = json!({"servers": [routing.address], "queryStrategy": "UseIPv4"});
+        }
+        if !routing.ips.is_empty() {
+            rules.push(json!({"type": "field", "ip": routing.ips, "outboundTag": "direct"}));
+        }
+        config["outbounds"]
+            .as_array_mut()
+            .ok_or("Invalid outbound config")?
+            .push(json!({"tag": "block", "protocol": "blackhole"}));
+        rules.push(tail_rule());
+        let strategy = if routing.domain_strategy.is_empty() {
+            "IPIfNonMatch"
+        } else {
+            routing.domain_strategy.as_str()
+        };
+        config["routing"] = json!({"domainStrategy": strategy, "rules": rules});
+        return Ok(config);
+    }
+    let bypass = bypass.clone().validated()?;
     if bypass.bittorrent {
         rules.push(json!({"type": "field", "protocol": ["bittorrent"], "outboundTag": "direct"}));
     }
@@ -1845,5 +2005,92 @@ mod socks_tests {
             vless_config("socks5://:p@127.0.0.1:1080", 10808).is_err(),
             "password without user"
         );
+    }
+    #[test]
+    fn subscription_routing_block_overrides_base_routing() {
+        let link = "vless://12345678-1234-1234-1234-123456789abc@example.org:443?type=tcp&security=reality&sni=www.microsoft.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=01234567&fp=chrome&spx=%2F&flow=xtls-rprx-vision";
+        let routing = RoutingBlock {
+            address: " https://77.88.8.8/dns-query ".into(),
+            domains: vec![
+                "domain:ru".into(),
+                "domain:vk.com".into(),
+                "domain:ru".into(),
+            ],
+            ips: vec!["geoip:private".into(), "geoip:ru".into()],
+            domain_strategy: "IPIfNonMatch".into(),
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(routing.domains, vec!["domain:ru", "domain:vk.com"]);
+        let bypass = Bypass {
+            bittorrent: true,
+            entries: vec!["example.com".into(), "10.0.0.0/8".into()],
+        };
+        let config = vless_tun_config_with_routing(
+            link,
+            "utun10",
+            None,
+            false,
+            None,
+            &bypass,
+            Some(&routing),
+        )
+        .unwrap();
+        assert_eq!(config["routing"]["domainStrategy"], "IPIfNonMatch");
+        let rules = config["routing"]["rules"].as_array().unwrap();
+        // Base bypass rules (BitTorrent, example.com, 10.0.0.0/8) are replaced by the subscription block.
+        assert!(rules.iter().all(|r| r["protocol"] != json!(["bittorrent"])));
+        assert!(rules
+            .iter()
+            .any(|r| r["domain"] == json!(["domain:ru", "domain:vk.com"])
+                && r["outboundTag"] == "direct"));
+        assert!(rules.iter().any(
+            |r| r["ip"] == json!(["geoip:private", "geoip:ru"]) && r["outboundTag"] == "direct"
+        ));
+        assert_eq!(rules.last().unwrap()["ruleTag"], "tail");
+        assert_eq!(rules.last().unwrap()["outboundTag"], "vpn-out");
+        assert_eq!(
+            config["dns"]["servers"][0]["address"],
+            "https://77.88.8.8/dns-query"
+        );
+        assert_eq!(
+            config["dns"]["servers"][0]["domains"],
+            json!(["domain:ru", "domain:vk.com"])
+        );
+        assert_eq!(config["inbounds"][0]["sniffing"]["routeOnly"], false);
+        assert_eq!(
+            config["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["tag"] == "direct")
+                .unwrap()["settings"]["domainStrategy"],
+            "UseIPv4"
+        );
+        // A block with only the pasted address/domains fields validates too.
+        let minimal: RoutingBlock = serde_json::from_str(
+            r#"{"address":"https://77.88.8.8/dns-query","domains":["domain:ru"]}"#,
+        )
+        .unwrap();
+        assert!(minimal.validated().is_ok());
+        assert!(RoutingBlock {
+            address: "not a url".into(),
+            ..Default::default()
+        }
+        .validated()
+        .is_err());
+        assert!(RoutingBlock {
+            ips: vec!["not-an-ip".into()],
+            ..Default::default()
+        }
+        .validated()
+        .is_err());
+        assert!(RoutingBlock {
+            domain_strategy: "Bad".into(),
+            ..Default::default()
+        }
+        .validated()
+        .is_err());
+        assert!(RoutingBlock::default().validated().is_err());
     }
 }

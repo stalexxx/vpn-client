@@ -357,10 +357,19 @@ pub fn status() -> Result<bool, String> {
 }
 /// Connects, or — when a tunnel is already up — switches to this profile in place (DNS stays pinned; failure rolls back).
 pub fn start(link: &str, relay_link: Option<&str>) -> Result<String, String> {
+    start_with_routing(link, relay_link, None)
+}
+
+/// Like `start`, optionally passing a subscription routing block that replaces the base bypass routing.
+pub fn start_with_routing(
+    link: &str,
+    relay_link: Option<&str>,
+    routing: Option<&crate::profile::RoutingBlock>,
+) -> Result<String, String> {
     ensure_installed()?;
     let bypass = crate::read_bypass()?;
     Ok(request_value(
-        json!({"action":"switch","link":link,"relay_link":relay_link,"bypass":bypass}),
+        json!({"action":"switch","link":link,"relay_link":relay_link,"bypass":bypass,"routing":routing}),
     )?
     .get("message")
     .and_then(Value::as_str)

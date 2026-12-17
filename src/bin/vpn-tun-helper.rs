@@ -46,6 +46,8 @@ struct Request {
     #[serde(default)]
     bypass: Option<vpn_core::profile::Bypass>,
     #[serde(default)]
+    routing: Option<vpn_core::profile::RoutingBlock>,
+    #[serde(default)]
     enabled: Option<bool>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -55,6 +57,8 @@ struct LastProfile {
     relay_link: Option<String>,
     #[serde(default)]
     bypass: vpn_core::profile::Bypass,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routing: Option<vpn_core::profile::RoutingBlock>,
 }
 #[derive(Serialize)]
 struct Response {
@@ -96,7 +100,12 @@ struct HelperState {
     uid: u32,
     xray: PathBuf,
     active: Option<Tunnel>,
-    last: Option<(String, Option<String>, vpn_core::profile::Bypass)>,
+    last: Option<(
+        String,
+        Option<String>,
+        vpn_core::profile::Bypass,
+        Option<vpn_core::profile::RoutingBlock>,
+    )>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -263,11 +272,17 @@ fn load_last_profile() -> Option<LastProfile> {
     }
     Some(profile)
 }
-fn save_last_profile(link: &str, relay_link: Option<&str>, bypass: &vpn_core::profile::Bypass) {
+fn save_last_profile(
+    link: &str,
+    relay_link: Option<&str>,
+    bypass: &vpn_core::profile::Bypass,
+    routing: Option<&vpn_core::profile::RoutingBlock>,
+) {
     let profile = LastProfile {
         link: link.to_owned(),
         relay_link: relay_link.map(str::to_owned),
         bypass: bypass.clone(),
+        routing: routing.cloned(),
     };
     match serde_json::to_vec(&profile) {
         Ok(bytes) => {
@@ -296,13 +311,15 @@ fn remember_profile(
     link: &str,
     relay_link: Option<&str>,
     bypass: &vpn_core::profile::Bypass,
+    routing: Option<&vpn_core::profile::RoutingBlock>,
 ) {
     state.last = Some((
         link.to_owned(),
         relay_link.map(str::to_owned),
         bypass.clone(),
+        routing.cloned(),
     ));
-    save_last_profile(link, relay_link, bypass);
+    save_last_profile(link, relay_link, bypass, routing);
 }
 #[cfg(target_os = "macos")]
 fn read_dns(service: &str) -> Result<Vec<String>, String> {
@@ -1279,6 +1296,7 @@ fn start(
     link: &str,
     relay_link: Option<&str>,
     bypass: &vpn_core::profile::Bypass,
+    routing: Option<&vpn_core::profile::RoutingBlock>,
     hot: bool,
 ) -> Result<String, String> {
     if tunnel_running(state) {
@@ -1286,13 +1304,13 @@ fn start(
     }
     let _ = remember_physical_interface();
     if !link.starts_with(vpn_core::awglink::SCHEME) {
-        return start_tunnel(state, link, relay_link, bypass, hot);
+        return start_tunnel(state, link, relay_link, bypass, routing, hot);
     }
     kill_awg();
     let awg = spawn_awg(link)?;
     let socks = awg.link();
     commit_awg(awg);
-    match start_tunnel(state, &socks, None, bypass, hot) {
+    match start_tunnel(state, &socks, None, bypass, routing, hot) {
         Ok(m) => Ok(m),
         Err(e) => {
             kill_awg();
@@ -1306,6 +1324,7 @@ fn start_tunnel(
     link: &str,
     relay_link: Option<&str>,
     bypass: &vpn_core::profile::Bypass,
+    routing: Option<&vpn_core::profile::RoutingBlock>,
     hot: bool,
 ) -> Result<String, String> {
     if let Some(t) = state.active.as_ref() {
@@ -1329,13 +1348,14 @@ fn start_tunnel(
     }
     let _ = fs::remove_file(root_path("config.json"));
     let tun = choose_tun()?;
-    let config = vpn_core::profile::vless_tun_config_with_options(
+    let config = vpn_core::profile::vless_tun_config_with_routing(
         link,
         &tun,
         relay_link,
         verbose_log(),
         Some(&api_listen()),
         bypass,
+        routing,
     )?;
     let config_path = root_path("config.json");
     write_secure(&config_path, config.to_string().as_bytes())?;
@@ -1573,12 +1593,13 @@ fn switch(
     link: &str,
     relay_link: Option<&str>,
     bypass: &vpn_core::profile::Bypass,
+    routing: Option<&vpn_core::profile::RoutingBlock>,
 ) -> Response {
     let relay = relay_link.map(str::to_owned);
     if !connected(state) {
-        return match start(state, link, relay_link, bypass, false) {
+        return match start(state, link, relay_link, bypass, routing, false) {
             Ok(m) => {
-                remember_profile(state, link, relay_link, bypass);
+                remember_profile(state, link, relay_link, bypass, routing);
                 response(true, true, m)
             }
             Err(e) => response(false, connected(state), e),
@@ -1587,15 +1608,15 @@ fn switch(
     if state
         .last
         .as_ref()
-        .is_some_and(|(l, r, _)| l == link && *r == relay)
+        .is_some_and(|(l, r, _, rt)| l == link && *r == relay && *rt == routing.cloned())
     {
         return response(true, true, "VPN уже подключён к этому профилю.");
     }
     // Preferred path: replace the VPN outbound inside the running Xray; the TUN, routes and DNS stay up, and every
     // intermediate state of the swap blackholes traffic instead of letting it around the tunnel.
-    match hot_switch(state, link, relay_link, bypass) {
+    match hot_switch(state, link, relay_link, bypass, routing) {
         HotSwitch::Switched => {
-            remember_profile(state, link, relay_link, bypass);
+            remember_profile(state, link, relay_link, bypass, routing);
             return response(
                 true,
                 true,
@@ -1612,17 +1633,30 @@ fn switch(
     if let Err(e) = stop(state, true) {
         return response(false, connected(state), e);
     }
-    match start(state, link, relay_link, bypass, true) {
+    match start(state, link, relay_link, bypass, routing, true) {
         Ok(m) => {
-            remember_profile(state, link, relay_link, bypass);
+            remember_profile(state, link, relay_link, bypass, routing);
             response(true, true, m)
         }
         Err(e) => {
             // start() already rolled the network back (DNS restored); try to restore the old tunnel.
-            if let Some((old_link, old_relay, old_bypass)) = previous {
-                match start(state, &old_link, old_relay.as_deref(), &old_bypass, false) {
+            if let Some((old_link, old_relay, old_bypass, old_routing)) = previous {
+                match start(
+                    state,
+                    &old_link,
+                    old_relay.as_deref(),
+                    &old_bypass,
+                    old_routing.as_ref(),
+                    false,
+                ) {
                     Ok(_) => {
-                        remember_profile(state, &old_link, old_relay.as_deref(), &old_bypass);
+                        remember_profile(
+                            state,
+                            &old_link,
+                            old_relay.as_deref(),
+                            &old_bypass,
+                            old_routing.as_ref(),
+                        );
                         return response(false, true, format!("{e}; возвращён прежний профиль"));
                     }
                     Err(e2) => {
@@ -1738,13 +1772,17 @@ fn hot_switch(
     link: &str,
     relay_link: Option<&str>,
     bypass: &vpn_core::profile::Bypass,
+    routing: Option<&vpn_core::profile::RoutingBlock>,
 ) -> HotSwitch {
-    let Some((old_link, old_relay, old_bypass)) = state.last.clone() else {
+    let Some((old_link, old_relay, old_bypass, old_routing)) = state.last.clone() else {
         return HotSwitch::NotApplicable("профиль не отслеживается".into());
     };
     // Exclusion rules live in the config Xray was started with; if they changed, only a restart can apply them.
     if old_bypass != *bypass {
         return HotSwitch::NotApplicable("исключения изменились".into());
+    }
+    if old_routing.as_ref() != routing {
+        return HotSwitch::NotApplicable("маршрутизация изменилась".into());
     }
     // An Xray started by a previous helper version listens on a TCP port and has no socket: only a restart moves it over.
     if !api_socket_present() {
@@ -1865,10 +1903,23 @@ fn handle(state: &mut HelperState, req: Request) -> Response {
             Some(link) => {
                 let was = connected(state);
                 let bypass = req.bypass.clone().unwrap_or_default();
-                match start(state, link, req.relay_link.as_deref(), &bypass, false) {
+                match start(
+                    state,
+                    link,
+                    req.relay_link.as_deref(),
+                    &bypass,
+                    req.routing.as_ref(),
+                    false,
+                ) {
                     Ok(m) => {
                         if !was {
-                            remember_profile(state, link, req.relay_link.as_deref(), &bypass);
+                            remember_profile(
+                                state,
+                                link,
+                                req.relay_link.as_deref(),
+                                &bypass,
+                                req.routing.as_ref(),
+                            );
                         }
                         response(true, true, m)
                     }
@@ -1883,6 +1934,7 @@ fn handle(state: &mut HelperState, req: Request) -> Response {
                 link,
                 req.relay_link.as_deref(),
                 &req.bypass.clone().unwrap_or_default(),
+                req.routing.as_ref(),
             ),
             None => response(false, connected(state), "Не передан профиль клиента"),
         },
@@ -2104,7 +2156,7 @@ fn serve(uid: u32, xray: PathBuf) -> Result<(), String> {
     // and fallbacks keep working even after this process restarts.
     if state.active.is_some() {
         if let Some(saved) = load_last_profile() {
-            state.last = Some((saved.link, saved.relay_link, saved.bypass));
+            state.last = Some((saved.link, saved.relay_link, saved.bypass, saved.routing));
         }
     }
     let state = Arc::new(Mutex::new(state));
@@ -2127,6 +2179,7 @@ fn serve(uid: u32, xray: PathBuf) -> Result<(), String> {
             saved.link.clone(),
             saved.relay_link.clone(),
             saved.bypass.clone(),
+            saved.routing.clone(),
         ));
         Some(saved)
     });
@@ -2150,6 +2203,7 @@ fn serve(uid: u32, xray: PathBuf) -> Result<(), String> {
                             &profile.link,
                             profile.relay_link.as_deref(),
                             &bypass,
+                            profile.routing.as_ref(),
                             false,
                         ) {
                             Ok(message) => {
@@ -2158,6 +2212,7 @@ fn serve(uid: u32, xray: PathBuf) -> Result<(), String> {
                                     &profile.link,
                                     profile.relay_link.as_deref(),
                                     &bypass,
+                                    profile.routing.as_ref(),
                                 );
                                 eprintln!("vpn-tun-helper: autoconnect succeeded: {message}");
                                 true
@@ -2831,6 +2886,7 @@ mod tests {
             link: "vless://uuid@host:443?security=reality".into(),
             relay_link: Some("vless://relay".into()),
             bypass,
+            routing: None,
         };
         let bytes = serde_json::to_vec(&profile).unwrap();
         let back: LastProfile = serde_json::from_slice(&bytes).unwrap();
@@ -2842,5 +2898,6 @@ mod tests {
         assert_eq!(legacy.link, "awg://abc");
         assert_eq!(legacy.relay_link, None);
         assert_eq!(legacy.bypass, vpn_core::profile::Bypass::default());
+        assert_eq!(legacy.routing, None);
     }
 }

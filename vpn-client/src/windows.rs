@@ -23,8 +23,8 @@ const XRAY_EXE: &str = "vpnclient-xray.exe";
 #[derive(Default)]
 pub struct Engine {
     child: Mutex<Option<Child>>,
-    /// (share link, relay) of the running tunnel and the loopback stats API port.
-    current: Mutex<Option<(String, Option<String>, u16)>>,
+    /// (share link, relay, loopback stats API port, routing) of the running tunnel.
+    current: Mutex<Option<(String, Option<String>, u16, Option<vpn_core::profile::RoutingBlock>)>>,
     op: Mutex<()>,
 }
 
@@ -177,7 +177,12 @@ fn relay_for(id: &str, link: &str) -> Result<Option<String>, String> {
 }
 
 /// Starts Xray with `link`; any failure leaves nothing running.
-fn start(engine: &Engine, link: &str, relay: Option<&str>) -> Result<String, String> {
+fn start(
+    engine: &Engine,
+    link: &str,
+    relay: Option<&str>,
+    routing: Option<&vpn_core::profile::RoutingBlock>,
+) -> Result<String, String> {
     let xray = bin_dir()?.join(XRAY_EXE);
     if !xray.is_file() {
         return Err(format!(
@@ -190,13 +195,14 @@ fn start(engine: &Engine, link: &str, relay: Option<&str>) -> Result<String, Str
         .map(|a| a.port())
         .map_err(|e| e.to_string())?;
     let bypass = vpn_core::read_bypass()?;
-    let mut config = vpn_core::profile::vless_tun_config_with_options(
+    let mut config = vpn_core::profile::vless_tun_config_with_routing(
         link,
         TUN_NAME,
         relay,
         verbose(),
         Some(&vpn_core::profile::ApiListen::Tcp(api_port)),
         &bypass,
+        routing,
     )?;
     // Windows restarts Xray when switching profiles; its unauthenticated API needs statistics only.
     config["api"]["services"] = json!(["StatsService"]);
@@ -290,7 +296,12 @@ fn start(engine: &Engine, link: &str, relay: Option<&str>) -> Result<String, Str
         .current
         .lock()
         .map_err(|_| "Состояние VPN недоступно")? =
-        Some((link.to_owned(), relay.map(str::to_owned), api_port));
+        Some((
+            link.to_owned(),
+            relay.map(str::to_owned),
+            api_port,
+            routing.cloned(),
+        ));
     Ok(format!(
         "VPN подключён через адаптер {TUN_NAME}; системный трафик направлен в TUN."
     ))
@@ -300,6 +311,7 @@ fn connect_imported(engine: &Engine, id: &str) -> Result<String, String> {
     let _op = engine.op.lock().map_err(|_| "Управление VPN недоступно")?;
     let link = vpn_core::imported_share_link(id)?;
     let relay = relay_for(id, &link)?;
+    let routing = vpn_core::subscription::routing_for_profile(id)?;
     let was_running = running(engine);
     let previous = engine
         .current
@@ -309,7 +321,7 @@ fn connect_imported(engine: &Engine, id: &str) -> Result<String, String> {
     if was_running {
         if previous
             .as_ref()
-            .is_some_and(|(l, r, _)| *l == link && *r == relay)
+            .is_some_and(|(l, r, _, rt)| *l == link && *r == relay && *rt == routing)
         {
             return Ok("VPN уже подключён к этому профилю.".into());
         }
@@ -317,12 +329,17 @@ fn connect_imported(engine: &Engine, id: &str) -> Result<String, String> {
     } else {
         kill_xray(engine);
     }
-    match start(engine, &link, relay.as_deref()) {
+    match start(engine, &link, relay.as_deref(), routing.as_ref()) {
         Ok(message) => Ok(message),
         Err(error) => {
             // A failed switch brings the previous profile back.
-            if let (true, Some((old_link, old_relay, _))) = (was_running, previous) {
-                return match start(engine, &old_link, old_relay.as_deref()) {
+            if let (true, Some((old_link, old_relay, _, old_routing))) = (was_running, previous) {
+                return match start(
+                    engine,
+                    &old_link,
+                    old_relay.as_deref(),
+                    old_routing.as_ref(),
+                ) {
                     Ok(_) => Err(format!("{error}; возвращён прежний профиль")),
                     Err(second) => Err(format!(
                         "{error}; прежний профиль тоже не поднялся: {second}"

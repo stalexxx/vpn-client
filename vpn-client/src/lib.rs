@@ -290,6 +290,33 @@ impl Vpn {
         })
         .await
     }
+    /// The subscription's routing block (null when it uses the base routing).
+    pub async fn subscription_routing(id: String) -> String {
+        background(move || match vpn_core::subscription::subscription_routing(&id) {
+            Ok(routing) => serde_json::json!({"routing": routing}).to_string(),
+            Err(e) => serde_json::json!({"error": e}).to_string(),
+        })
+        .await
+    }
+    /// Save or clear (empty text) a subscription's routing block that overrides the base routing.
+    pub async fn set_subscription_routing(id: String, routing: String) -> String {
+        background(move || {
+            let result = (|| -> Result<String, String> {
+                let text = routing.trim();
+                let block = if text.is_empty() || text == "null" {
+                    None
+                } else {
+                    let parsed: vpn_core::profile::RoutingBlock = serde_json::from_str(text)
+                        .map_err(|e| format!("Некорректный JSON: {e}"))?;
+                    Some(parsed.validated()?)
+                };
+                vpn_core::subscription::set_subscription_routing(&id, block)?;
+                Ok("Маршрутизация сохранена; применится при следующем подключении".into())
+            })();
+            result.unwrap_or_else(|e| format!("Ошибка: {e}"))
+        })
+        .await
+    }
     /// Refresh or remove a subscription group with all its configurations.
     pub async fn subscription_action(action: String, id: String) -> String {
         background(move || {
@@ -411,6 +438,10 @@ impl Vpn {
     pub async fn delete_profile(_profile: String) -> String { "Управление профилями доступно только в установленном клиенте".into() }
     /// Return an empty group list for the browser UI.
     pub async fn profile_groups() -> String { "{\"groups\":[]}".into() }
+    /// Subscription routing is unavailable in the browser.
+    pub async fn subscription_routing(_id: String) -> String { "{\"error\":\"Маршрутизация подписок доступна только в установленном клиенте\"}".into() }
+    /// Subscription routing cannot be saved in the browser.
+    pub async fn set_subscription_routing(_id: String, _routing: String) -> String { "Маршрутизация подписок доступна только в установленном клиенте".into() }
     /// Subscription management requires the installed native client.
     pub async fn subscription_action(_action: String, _id: String) -> String { "Управление подписками доступно только в установленном клиенте".into() }
     /// Group reordering requires the installed native client.

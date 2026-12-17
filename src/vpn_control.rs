@@ -10,7 +10,8 @@ pub fn connect_imported_inner(state: &XrayState, id: &str) -> Result<String, Str
         } else if crate::profile::vless_config(&link, 10808)?["outbounds"][0]["streamSettings"]["security"] == "reality" {
             crate::reality_relay_link()?
         } else { None };
-        let result = crate::helper::start(&link, relay.as_deref())?;
+        let routing = crate::subscription::routing_for_profile(id)?;
+        let result = crate::helper::start_with_routing(&link, relay.as_deref(), routing.as_ref())?;
         Ok(result)
     }, Ok)
 }
