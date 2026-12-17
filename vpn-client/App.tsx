@@ -1,5 +1,6 @@
 import { Clipboard, mount, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { platform } from "os";
 import { currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
 import { Vpn } from "vpnclient/native";
 import trayConnected from "./tray-connected.svg";
@@ -259,9 +260,16 @@ function App() {
   setInterval(() => { void refreshStatus(); }, 1000);
   setInterval(refreshProbes, 5000);
   function Header() {
-    return <View desktop={{ windowDrag: true }} style={{ height: 32, flexDirection: "row", justifyContent: "flex-end", alignItems: "center" }}>
-      <Text style={{ color: "#92a6c0", fontSize: 11, marginRight: 12 }}>{Vpn.buildVersion()}</Text>
-      <Text style={{ color: "#48d9ff", fontSize: 18 }}>◉  </Text><Text style={{ color: "#eef6ff", fontSize: 15, fontWeight: "bold" }}>VPN</Text><Text style={{ color: "#8aa3c1", fontSize: 15 }}> CLIENT</Text>
+    // Windows draws its window buttons on the right, so keep the logo and version on the left there.
+    const leftAligned = platform() === "windows";
+    return <View desktop={{ windowDrag: true }} style={{ height: 32, flexDirection: "row", justifyContent: leftAligned ? "flex-start" : "flex-end", alignItems: "center" }}>
+      {leftAligned && <Text style={{ color: "#48d9ff", fontSize: 18, marginLeft: 12 }}>◉  </Text>}
+      {leftAligned && <Text style={{ color: "#eef6ff", fontSize: 15, fontWeight: "bold" }}>VPN</Text>}
+      {leftAligned && <Text style={{ color: "#8aa3c1", fontSize: 15 }}> CLIENT</Text>}
+      <Text style={{ color: "#92a6c0", fontSize: 11, marginRight: 12, marginLeft: leftAligned ? 12 : 0 }}>{Vpn.buildVersion()}</Text>
+      {!leftAligned && <Text style={{ color: "#48d9ff", fontSize: 18 }}>◉  </Text>}
+      {!leftAligned && <Text style={{ color: "#eef6ff", fontSize: 15, fontWeight: "bold" }}>VPN</Text>}
+      {!leftAligned && <Text style={{ color: "#8aa3c1", fontSize: 15 }}> CLIENT</Text>}
     </View>;
   }
 
