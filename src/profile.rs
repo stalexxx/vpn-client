@@ -810,6 +810,73 @@ pub fn vless_xhttp_tun_config(link: &str, interface: &str) -> Result<Value, Stri
     vless_tun_config_with_relay(link, interface, None)
 }
 
+/// Xray configuration for a browser proxy: the same outbounds, bypass and routing as the TUN tunnel, but the only
+/// inbound is a SOCKS5 + HTTP listener on 127.0.0.1:`port`. Nothing touches the system routes or DNS.
+pub fn vless_proxy_config(
+    link: &str,
+    relay_link: Option<&str>,
+    port: u16,
+    bypass: &Bypass,
+    routing: Option<&RoutingBlock>,
+) -> Result<Value, String> {
+    if port == 0 {
+        return Err("Некорректный порт прокси".into());
+    }
+    // The TUN interface name is only written into the inbound that is replaced below.
+    let mut config = vless_tun_config_with_routing(link, "utun10", relay_link, false, None, bypass, routing)?;
+    let sniffing = config["inbounds"][0]["sniffing"].clone();
+    config["inbounds"] = json!([{
+        "tag": "proxy-in",
+        "listen": "127.0.0.1",
+        "port": port,
+        "protocol": "mixed",
+        "settings": {"auth": "noauth", "udp": true},
+        "sniffing": sniffing
+    }]);
+    config["log"] = json!({"loglevel": "warning"});
+    Ok(config)
+}
+
+/// Xray configuration for a direct browser proxy: no VPN outbound at all. With `interface` set, every connection
+/// leaves through that adapter (IP_BOUND_IF on macOS, IP_UNICAST_IF on Windows), so the proxy works while a tunnel is
+/// up. Without it, connections follow the routing table, which is right while no tunnel is running.
+pub fn direct_proxy_config(port: u16, interface: Option<&str>) -> Result<Value, String> {
+    if port == 0 {
+        return Err("Некорректный порт прокси".into());
+    }
+    let mut sockopt = json!({"domainStrategy": "UseIPv4"});
+    if let Some(name) = interface {
+        // The name goes into JSON, never into a shell. Windows adapter names contain spaces and Cyrillic.
+        let lower = name.to_ascii_lowercase();
+        let valid = !name.trim().is_empty()
+            && name.len() <= 256
+            && !name.chars().any(char::is_control)
+            && !lower.starts_with("utun")
+            && !lower.starts_with("vpntun")
+            && lower != "vpnclient";
+        if !valid {
+            return Err("Не удалось определить физический сетевой интерфейс".into());
+        }
+        sockopt["interface"] = json!(name);
+    }
+    Ok(json!({
+        "log": {"loglevel": "warning"},
+        "inbounds": [{
+            "tag": "proxy-in",
+            "listen": "127.0.0.1",
+            "port": port,
+            "protocol": "mixed",
+            "settings": {"auth": "noauth", "udp": true}
+        }],
+        "outbounds": [{
+            "tag": "direct",
+            "protocol": "freedom",
+            "settings": {},
+            "streamSettings": {"sockopt": sockopt}
+        }]
+    }))
+}
+
 /// What the tunnel must NOT carry: BitTorrent and user-listed domains / IPs / CIDRs go out directly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bypass {
@@ -2092,5 +2159,47 @@ mod socks_tests {
         .validated()
         .is_err());
         assert!(RoutingBlock::default().validated().is_err());
+    }
+
+    #[test]
+    fn direct_proxy_config_binds_the_physical_interface_and_no_vpn() {
+        let config = direct_proxy_config(10809, Some("en0")).unwrap();
+        assert_eq!(config["inbounds"][0]["port"], 10809);
+        assert_eq!(config["outbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(config["outbounds"][0]["protocol"], "freedom");
+        assert_eq!(config["outbounds"][0]["streamSettings"]["sockopt"]["interface"], "en0");
+        // Windows adapter names with spaces and Cyrillic are fine; tunnel adapters are refused.
+        let win = direct_proxy_config(10809, Some("Беспроводная сеть")).unwrap();
+        assert_eq!(win["outbounds"][0]["streamSettings"]["sockopt"]["interface"], "Беспроводная сеть");
+        assert!(direct_proxy_config(10809, Some("utun10")).is_err());
+        assert!(direct_proxy_config(10809, Some("VPNClient")).is_err());
+        assert!(direct_proxy_config(10809, Some("en0\nrm")).is_err());
+        assert!(direct_proxy_config(10809, Some("  ")).is_err());
+        assert!(direct_proxy_config(0, Some("en0")).is_err());
+        // Without an interface nothing is bound.
+        let free = direct_proxy_config(10809, None).unwrap();
+        assert!(free["outbounds"][0]["streamSettings"]["sockopt"].get("interface").is_none());
+    }
+
+    #[test]
+    fn browser_proxy_config_listens_on_loopback_with_bypass_and_no_tun() {
+        let link = "vless://11111111-2222-3333-4444-555555555555@a.example.com:8443?type=xhttp&security=tls&fp=safari&sni=a.example.com&alpn=h2&encryption=none&mode=stream-one&path=%2Fx";
+        let bypass = Bypass {
+            bittorrent: true,
+            entries: vec!["example.ru".into(), "geoip:ru".into()],
+        };
+        let config = vless_proxy_config(link, None, 10809, &bypass, None).unwrap();
+        let inbounds = config["inbounds"].as_array().unwrap();
+        assert_eq!(inbounds.len(), 1);
+        assert_eq!(inbounds[0]["protocol"], "mixed");
+        assert_eq!(inbounds[0]["listen"], "127.0.0.1");
+        assert_eq!(inbounds[0]["port"], 10809);
+        assert!(!config.to_string().contains("\"tun\""));
+        // The VPN outbound is the tagged first outbound; exclusions go direct, everything else to the VPN.
+        assert_eq!(config["outbounds"][0]["tag"], "vpn-out");
+        let rules = config["routing"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["outboundTag"] == "direct" && r["domain"].to_string().contains("domain:example.ru")));
+        assert_eq!(rules.last().unwrap()["outboundTag"], "vpn-out");
+        assert!(vless_proxy_config(link, None, 0, &bypass, None).is_err());
     }
 }

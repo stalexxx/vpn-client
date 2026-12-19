@@ -29,13 +29,51 @@ const PLIST_DEST: &str = "/Library/LaunchDaemons/local.vpn-client.tun-helper.pli
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(target_os = "macos")]
-fn bundle_helpers() -> Result<PathBuf, String> {
+/// `Contents` of the app whose binaries run. A development run (`nsh run`) executes the binary outside any app
+/// bundle; then the installed app supplies the same helpers and data files.
+const INSTALLED_CONTENTS: &str = "/Applications/VPNClient.app/Contents";
+fn app_contents() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let contents = exe
+    let bundled = exe
         .parent()
         .and_then(Path::parent)
         .ok_or("VPN Client app bundle path is invalid")?;
-    Ok(contents.join("Helpers"))
+    if bundled.join("Helpers").is_dir() {
+        return Ok(bundled.to_path_buf());
+    }
+    let installed = PathBuf::from(INSTALLED_CONTENTS);
+    if installed.join("Helpers").is_dir() {
+        return Ok(installed);
+    }
+    Ok(bundled.to_path_buf())
+}
+fn bundle_helpers() -> Result<PathBuf, String> {
+    Ok(app_contents()?.join("Helpers"))
+}
+/// The Xray binary shipped in the app bundle, for a process that runs as the current user.
+#[cfg(target_os = "macos")]
+pub fn bundle_xray() -> Result<PathBuf, String> {
+    let path = bundle_helpers()?.join("xray");
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("Xray не найден в приложении".into())
+    }
+}
+/// The AmneziaWG client shipped in the app bundle. It runs as the current user, as a loopback SOCKS5 server.
+#[cfg(target_os = "macos")]
+pub fn bundle_awgsocks() -> Result<PathBuf, String> {
+    let path = bundle_helpers()?.join("awgsocks");
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("Клиент AmneziaWG не найден в приложении".into())
+    }
+}
+/// `Contents/Resources` of the app bundle, where geoip.dat and geosite.dat are shipped.
+#[cfg(target_os = "macos")]
+pub fn bundle_resources() -> Result<PathBuf, String> {
+    Ok(app_contents()?.join("Resources"))
 }
 #[cfg(target_os = "macos")]
 fn shell_quote(s: &str) -> String {

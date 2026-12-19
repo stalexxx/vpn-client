@@ -70,12 +70,16 @@ pub fn set_enabled(state: Arc<State>, enabled: bool) -> Result<(), String> {
     fs::create_dir_all(path.parent().ok_or("Некорректный путь настроек")?).map_err(|e| e.to_string())?;
     if enabled { start(state)?; }
     fs::write(path, if enabled { "true" } else { "false" }).map_err(|e| e.to_string())?;
-    if !enabled {
-        let mut slot = server().lock().map_err(|_| "Управление MCP недоступно")?;
-        if let Some(server) = slot.take() {
-            server.stop.store(true, Ordering::Release);
-            server.thread.join().map_err(|_| "Не удалось остановить MCP")?;
-        }
+    if !enabled { shutdown()?; }
+    Ok(())
+}
+
+/// Stop the local MCP control socket server and remove its socket file.
+pub fn shutdown() -> Result<(), String> {
+    let mut slot = server().lock().map_err(|_| "Управление MCP недоступно")?;
+    if let Some(server) = slot.take() {
+        server.stop.store(true, Ordering::Release);
+        server.thread.join().map_err(|_| "Не удалось остановить MCP")?;
     }
     Ok(())
 }

@@ -355,10 +355,16 @@ fn run_round(store: &ProbeStore) {
 pub struct ProbeHandle {
     pub store: Arc<ProbeStore>,
     wake: mpsc::Sender<()>,
+    stop: Arc<AtomicBool>,
 }
 impl ProbeHandle {
     /// Ask the scheduler for an immediate round (the "check now" button).
     pub fn probe_now(&self) {
+        let _ = self.wake.send(());
+    }
+    /// Stop the background scheduler before the app exits.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
         let _ = self.wake.send(());
     }
 }
@@ -367,7 +373,9 @@ impl ProbeHandle {
 pub fn start() -> ProbeHandle {
     let store = Arc::new(ProbeStore::default());
     let (wake, wakeup) = mpsc::channel::<()>();
+    let stop = Arc::new(AtomicBool::new(false));
     let worker = store.clone();
+    let stopped = stop.clone();
     std::thread::spawn(move || {
         let mut wait = Duration::from_secs(3);
         loop {
@@ -376,13 +384,16 @@ pub fn start() -> ProbeHandle {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 _ => while wakeup.try_recv().is_ok() {},
             }
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
             if probes_allowed() {
                 run_round(&worker);
             }
             wait = Duration::from_secs(random_between(ROUND_MIN_SECS, ROUND_MAX_SECS));
         }
     });
-    ProbeHandle { store, wake }
+    ProbeHandle { store, wake, stop }
 }
 
 /// Public address the world sees for this machine (goes through the tunnel when it is up).

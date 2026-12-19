@@ -4,6 +4,7 @@
 //! there is no separate helper service. The wintun adapter vanishes with the process, so no DNS/route
 //! journal is needed: stopping Xray restores the network.
 use serde_json::json;
+use vpn_core::browser_proxy::{self, Mode};
 use std::{
     fs,
     io::{Read, Write},
@@ -91,12 +92,20 @@ fn kill_xray(engine: &Engine) {
         *current = None;
     }
     vpn_core::probe::set_tunnel_up(false);
-    // A previous crashed run may have left an orphan holding the adapter.
-    let _ = hidden("taskkill")
-        .args(["/F", "/IM", XRAY_EXE])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    // A previous crashed run may have left an orphan holding the adapter. The browser proxy is not the tunnel:
+    // its own process is kept, found by its PID in the record.
+    let keep: Vec<u32> = [current_proxy(Mode::Vpn), current_proxy(Mode::Direct)]
+        .into_iter()
+        .flatten()
+        .map(|record| record.pid)
+        .collect();
+    for pid in xray_pids().into_iter().filter(|pid| !keep.contains(pid)) {
+        let _ = hidden("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 fn log_tail() -> String {
@@ -309,6 +318,10 @@ fn start(
 
 fn connect_imported(engine: &Engine, id: &str) -> Result<String, String> {
     let _op = engine.op.lock().map_err(|_| "Управление VPN недоступно")?;
+    // The VPN-mode browser proxy cannot run beside the tunnel. A direct one keeps running.
+    if current_proxy(Mode::Vpn).is_some() {
+        stop_proxy_process(Mode::Vpn)?;
+    }
     let link = vpn_core::imported_share_link(id)?;
     let relay = relay_for(id, &link)?;
     let routing = vpn_core::subscription::routing_for_profile(id)?;
@@ -352,11 +365,336 @@ fn connect_imported(engine: &Engine, id: &str) -> Result<String, String> {
 }
 
 
-pub fn status() -> bool { running(engine()) }
-pub fn connect(id: &str) -> Result<String, String> { connect_imported(engine(), id) }
+// ---- Browser proxy ------------------------------------------------------------------------------------------
+// A separate Xray process on 127.0.0.1, next to the tunnel. Its PID and port are kept in `proxy-process.json`, so
+// the state survives an app restart. A recorded PID is trusted only while tasklist still shows our Xray image.
+
+// Each proxy kind has its own record and log, so the two can run together.
+const PROXY_RECORD: &str = "proxy-process.json";
+const DIRECT_RECORD: &str = "proxy-direct.json";
+const PROXY_CONFIG: &str = "proxy-config.json";
+const PROXY_LOG: &str = "proxy.log";
+const DIRECT_LOG: &str = "proxy-direct.log";
+
+struct ProxyRecord {
+    pid: u32,
+    port: u16,
+    mode: Mode,
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Vpn => "vpn",
+        Mode::Direct => "direct",
+    }
+}
+fn record_path(mode: Mode) -> Result<PathBuf, String> {
+    Ok(runtime_dir()?.join(match mode {
+        Mode::Vpn => PROXY_RECORD,
+        Mode::Direct => DIRECT_RECORD,
+    }))
+}
+fn log_file(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Vpn => PROXY_LOG,
+        Mode::Direct => DIRECT_LOG,
+    }
+}
+fn read_record(mode: Mode) -> Option<ProxyRecord> {
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(record_path(mode).ok()?).ok()?).ok()?;
+    let mode = match value["mode"].as_str()? {
+        "vpn" => Mode::Vpn,
+        "direct" => Mode::Direct,
+        _ => return None,
+    };
+    Some(ProxyRecord {
+        pid: u32::try_from(value["pid"].as_u64()?).ok()?,
+        port: u16::try_from(value["port"].as_u64()?).ok()?,
+        mode,
+    })
+}
+/// PIDs of every running `vpnclient-xray.exe` (the tunnel, the proxy, or an orphan of either).
+fn xray_pids() -> Vec<u32> {
+    hidden("tasklist")
+        .args(["/FI", &format!("IMAGENAME eq {XRAY_EXE}"), "/FO", "CSV", "/NH"])
+        .output()
+        .map(|o| browser_proxy::parse_tasklist_pids(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+/// The running proxy of this kind, if the recorded PID is still our Xray; a stale record is removed.
+fn current_proxy(mode: Mode) -> Option<ProxyRecord> {
+    let record = read_record(mode)?;
+    if xray_pids().contains(&record.pid) {
+        return Some(record);
+    }
+    if let Ok(path) = record_path(mode) {
+        let _ = fs::remove_file(path);
+    }
+    None
+}
+fn stop_proxy_process(mode: Mode) -> Result<(), String> {
+    if let Some(record) = current_proxy(mode) {
+        let _ = hidden("taskkill")
+            .args(["/F", "/PID", &record.pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        for _ in 0..50 {
+            if !xray_pids().contains(&record.pid) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        if xray_pids().contains(&record.pid) {
+            return Err("Не удалось остановить прокси: процесс Xray не завершился.".into());
+        }
+    }
+    if let Ok(path) = record_path(mode) {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+fn proxy_log_tail(mode: Mode) -> String {
+    let text = runtime_dir()
+        .ok()
+        .and_then(|d| fs::read_to_string(d.join(log_file(mode))).ok())
+        .unwrap_or_default();
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("нет сообщения журнала")
+        .to_owned()
+}
+/// Physical adapter of the default route, as PowerShell reports it (metric-sorted). The tunnel's adapter is skipped.
+fn primary_interface() -> Result<String, String> {
+    let script = r#"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ M = [int]$_.RouteMetric + [int](Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).InterfaceMetric; A = $_.InterfaceAlias } } | Sort-Object M | ForEach-Object { "$($_.M)|$($_.A)" }"#;
+    let output = hidden("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|e| format!("Не удалось определить сетевой интерфейс: {e}"))?;
+    browser_proxy::pick_primary_interface(&String::from_utf8_lossy(&output.stdout), TUN_NAME)
+        .ok_or_else(|| "Нет подключения к сети: физический интерфейс не найден".into())
+}
+fn profile_inputs(id: &str) -> Result<(String, Option<String>, Option<vpn_core::profile::RoutingBlock>), String> {
+    let link = vpn_core::imported_share_link(id)?;
+    let relay = relay_for(id, &link)?;
+    let routing = vpn_core::subscription::routing_for_profile(id)?;
+    Ok((link, relay, routing))
+}
+fn proxy_config(mode: Mode, profile: Option<&str>, port: u16) -> Result<serde_json::Value, String> {
+    match mode {
+        Mode::Vpn => {
+            let id = profile.ok_or("Выберите импортированную конфигурацию")?;
+            let (link, relay, routing) = profile_inputs(id)?;
+            if link.starts_with(vpn_core::awglink::SCHEME) {
+                return Err("Прокси через VPN в Windows пока не поддерживает AmneziaWG: выберите VLESS-конфигурацию или режим «Напрямую».".into());
+            }
+            let bypass = vpn_core::read_bypass()?;
+            vpn_core::profile::vless_proxy_config(&link, relay.as_deref(), port, &bypass, routing.as_ref())
+        }
+        Mode::Direct => {
+            // Bound to the physical adapter (IP_UNICAST_IF), so it keeps going out directly when the tunnel comes up.
+            let interface = primary_interface()?;
+            vpn_core::profile::direct_proxy_config(port, Some(&interface))
+        }
+    }
+}
+fn start_proxy(engine: &Engine, mode: Mode, port: u16, profile: Option<&str>) -> Result<String, String> {
+    if mode == Mode::Vpn && running(engine) {
+        return Err("Сначала отключите VPN: прокси через VPN не может работать рядом с туннелем. Прокси «напрямую» работает и с VPN.".into());
+    }
+    let config = proxy_config(mode, profile, port)?;
+    let xray = bin_dir()?.join(XRAY_EXE);
+    if !xray.is_file() {
+        return Err(format!("Не найден {}: переустановите приложение", xray.display()));
+    }
+    let assets = resources_dir()?;
+    let config_path = runtime_dir()?.join(PROXY_CONFIG);
+    fs::write(&config_path, config.to_string())
+        .map_err(|e| format!("Не удалось записать конфигурацию прокси: {e}"))?;
+    let check = hidden(&xray)
+        .env("XRAY_LOCATION_ASSET", &assets)
+        .args(["run", "-test", "-config"])
+        .arg(&config_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !check.status.success() {
+        let _ = fs::remove_file(&config_path);
+        return Err(format!(
+            "Xray отклонил конфигурацию прокси: {}",
+            String::from_utf8_lossy(&check.stderr).trim()
+        ));
+    }
+    stop_proxy_process(mode)?;
+    // Nothing else may hold the port; the probe listener is dropped at the end of this statement.
+    std::net::TcpListener::bind(("127.0.0.1", port))
+        .map_err(|_| format!("Порт {port} уже занят другой программой"))?;
+    let log = fs::File::create(runtime_dir()?.join(log_file(mode))).map_err(|e| e.to_string())?;
+    let log_err = log.try_clone().map_err(|e| e.to_string())?;
+    let mut child = hidden(&xray)
+        .current_dir(bin_dir()?)
+        .env("XRAY_LOCATION_ASSET", &assets)
+        .args(["run", "-config"])
+        .arg(&config_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить Xray: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let ready = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let _ = fs::remove_file(&config_path);
+                return Err(format!("Прокси не запустился ({status}): {}", proxy_log_tail(mode)));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&config_path);
+                return Err(format!("Не удалось проверить процесс прокси: {e}"));
+            }
+        }
+        if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    let _ = fs::remove_file(&config_path);
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("Прокси не открыл порт {port}: {}", proxy_log_tail(mode)));
+    }
+    let pid = child.id();
+    // Dropping the handle does not stop the process; the PID in the record is what we manage from now on.
+    drop(child);
+    let record = json!({"pid": pid, "port": port, "mode": mode_name(mode)}).to_string();
+    if let Err(e) = fs::write(record_path(mode)?, record) {
+        let _ = hidden("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        return Err(format!("Не удалось сохранить состояние прокси: {e}"));
+    }
+    Ok(format!(
+        "Прокси 127.0.0.1:{port} запущен ({}).",
+        if mode == Mode::Direct { "напрямую" } else { "через VPN" }
+    ))
+}
+
+/// Status for the settings panel: the saved settings and the running proxies (same shape as on macOS).
+pub fn browser_proxy_json() -> String {
+    match browser_proxy::settings() {
+        Ok(settings) => json!({
+            "available": true,
+            "connect": settings.connect,
+            "proxyPort": settings.proxy_port,
+            "directEnabled": settings.direct_enabled,
+            "directPort": settings.direct_port,
+            "running": {
+                "direct": current_proxy(Mode::Direct).map(|r| r.port),
+                "vpn": current_proxy(Mode::Vpn).map(|r| r.port),
+            },
+        })
+        .to_string(),
+        Err(error) => json!({"error": error}).to_string(),
+    }
+}
+
+/// Saves the proxy settings and makes the direct proxy follow them.
+pub fn set_browser_proxy_settings(connect: &str, proxy_port: &str, direct_enabled: bool, direct_port: &str) -> String {
+    let engine = engine();
+    let _op = match engine.op.lock() {
+        Ok(guard) => guard,
+        Err(_) => return "Ошибка: управление VPN недоступно".into(),
+    };
+    let result = (|| -> Result<String, String> {
+        let connect = match connect {
+            "vpn" => browser_proxy::Target::Vpn,
+            "proxy" => browser_proxy::Target::Proxy,
+            _ => return Err("Подключать: VPN или прокси".into()),
+        };
+        let settings = browser_proxy::Settings {
+            connect,
+            proxy_port: browser_proxy::check_port(proxy_port.trim().parse::<u32>().map_err(|_| "Порт прокси: от 1024 до 65535")?)?,
+            direct_enabled,
+            direct_port: browser_proxy::check_port(direct_port.trim().parse::<u32>().map_err(|_| "Порт прямого прокси: от 1024 до 65535")?)?,
+        };
+        browser_proxy::save_settings(&settings)?;
+        apply_direct(engine, &settings)
+    })();
+    result.unwrap_or_else(|e| format!("Ошибка: {e}"))
+}
+
+/// Makes the direct proxy follow the settings: running on its port while the option is on, stopped otherwise.
+fn apply_direct(engine: &Engine, settings: &browser_proxy::Settings) -> Result<String, String> {
+    if browser_proxy::direct_wanted(settings) {
+        if current_proxy(Mode::Direct).is_some_and(|r| r.port == settings.direct_port) {
+            return Ok(format!("Прямой прокси работает на порту {}", settings.direct_port));
+        }
+        start_proxy(engine, Mode::Direct, settings.direct_port, None)
+    } else {
+        stop_proxy_process(Mode::Direct)?;
+        Ok("Прямой прокси не запущен".into())
+    }
+}
+
+/// Called once at app start: the direct proxy starts when its option is on.
+pub fn start_browser_proxy() -> String {
+    let engine = engine();
+    let _op = match engine.op.lock() {
+        Ok(guard) => guard,
+        Err(_) => return String::new(),
+    };
+    match browser_proxy::settings().and_then(|s| apply_direct(engine, &s)) {
+        Ok(_) => String::new(),
+        Err(error) => format!("Прямой прокси не запустился: {error}"),
+    }
+}
+
+/// Stops both proxies (app exit). The tunnel is handled by `disconnect`.
+pub fn stop_all_proxies() -> Result<(), String> {
+    let vpn = stop_proxy_process(Mode::Vpn);
+    let direct = stop_proxy_process(Mode::Direct);
+    vpn.and(direct)
+}
+
+/// Whether the main connect button connects the proxy through the selected profile rather than the tunnel.
+fn connects_proxy() -> Result<Option<u16>, String> {
+    let settings = browser_proxy::settings()?;
+    Ok((settings.connect == browser_proxy::Target::Proxy).then_some(settings.proxy_port))
+}
+pub fn status() -> bool {
+    match connects_proxy() {
+        // The tunnel may still be up after the switch to the proxy: connected means either runs.
+        Ok(Some(_)) => current_proxy(Mode::Vpn).is_some() || running(engine()),
+        _ => running(engine()),
+    }
+}
+pub fn connect(id: &str) -> Result<String, String> {
+    match connects_proxy()? {
+        Some(port) => {
+            let engine = engine();
+            let _op = engine.op.lock().map_err(|_| "Управление VPN недоступно")?;
+            start_proxy(engine, Mode::Vpn, port, Some(id))
+        }
+        None => connect_imported(engine(), id),
+    }
+}
 pub fn disconnect() -> Result<(), String> {
     let state = engine();
     let _guard = state.op.lock().map_err(|_| "Управление VPN недоступно")?;
+    if connects_proxy()?.is_some() {
+        stop_proxy_process(Mode::Vpn)?;
+    }
     kill_xray(state);
     Ok(())
 }

@@ -34,9 +34,49 @@ fn native(registry: &mut Registry) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+static PROBES: std::sync::OnceLock<vpn_core::probe::ProbeHandle> = std::sync::OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
 fn probes() -> &'static vpn_core::probe::ProbeHandle {
-    static PROBES: std::sync::OnceLock<vpn_core::probe::ProbeHandle> = std::sync::OnceLock::new();
     PROBES.get_or_init(vpn_core::probe::start)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn stop_probes() {
+    if let Some(probes) = PROBES.get() {
+        probes.stop();
+    }
+}
+
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+fn browser_proxy_json() -> String {
+    match vpn_core::browser_proxy::settings() {
+        Ok(settings) => {
+            let running = vpn_core::browser_proxy::running();
+            serde_json::json!({
+                "available": true,
+                "connect": settings.connect,
+                "proxyPort": settings.proxy_port,
+                "directEnabled": settings.direct_enabled,
+                "directPort": settings.direct_port,
+                "running": {"direct": running.direct, "vpn": running.vpn},
+            })
+            .to_string()
+        }
+        Err(error) => serde_json::json!({"error": error}).to_string(),
+    }
+}
+/// The proxy port when the main connect button connects the proxy rather than the VPN.
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+fn proxy_target() -> Result<Option<u16>, String> {
+    let settings = vpn_core::browser_proxy::settings()?;
+    Ok((settings.connect == vpn_core::browser_proxy::Target::Proxy).then_some(settings.proxy_port))
+}
+#[cfg(windows)]
+fn browser_proxy_json() -> String {
+    windows::browser_proxy_json()
+}
+#[cfg(not(any(windows, all(target_os = "macos", not(target_arch = "wasm32")))))]
+fn browser_proxy_json() -> String {
+    serde_json::json!({"available": false, "port": 10809, "mode": "vpn", "running": null}).to_string()
 }
 
 /// Access to the existing VPN core.
@@ -108,6 +148,75 @@ impl Vpn {
             { let _ = enabled; "MCP недоступен на этой платформе".into() }
         }).await
     }
+    /// Browser proxy: whether it runs and on which local port.
+    pub async fn browser_proxy_status() -> String {
+        background(browser_proxy_json).await
+    }
+    /// Saves the proxy settings: what the connect button connects, the proxy port, and the direct proxy option with its
+    /// port. The direct proxy is started or stopped to match.
+    pub async fn set_browser_proxy_settings(connect: String, proxy_port: String, direct_enabled: bool, direct_port: String) -> String {
+        background(move || {
+            #[cfg(target_os = "macos")]
+            {
+                let _operation = match control_state().operation.lock() {
+                    Ok(lock) => lock,
+                    Err(_) => return "Ошибка: управление VPN недоступно".into(),
+                };
+                let result = (|| -> Result<String, String> {
+                    use vpn_core::browser_proxy::{check_port, Settings, Target};
+                    let connect = match connect.as_str() {
+                        "vpn" => Target::Vpn,
+                        "proxy" => Target::Proxy,
+                        _ => return Err("Подключать: VPN или прокси".into()),
+                    };
+                    let settings = Settings {
+                        connect,
+                        proxy_port: check_port(proxy_port.trim().parse::<u32>().map_err(|_| "Порт прокси: от 1024 до 65535")?)?,
+                        direct_enabled,
+                        direct_port: check_port(direct_port.trim().parse::<u32>().map_err(|_| "Порт прямого прокси: от 1024 до 65535")?)?,
+                    };
+                    vpn_core::browser_proxy::save_settings(&settings)?;
+                    vpn_core::browser_proxy::apply_direct(&settings)
+                })();
+                result.unwrap_or_else(|e| format!("Ошибка: {e}"))
+            }
+            #[cfg(windows)]
+            {
+                windows::set_browser_proxy_settings(&connect, &proxy_port, direct_enabled, &direct_port)
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                let _ = (connect, proxy_port, direct_enabled, direct_port);
+                "Прокси для браузера доступен только на macOS и Windows".into()
+            }
+        })
+        .await
+    }
+    /// Makes the direct proxy follow the saved settings. Called once when the app starts.
+    pub async fn start_browser_proxy() -> String {
+        background(move || {
+            #[cfg(target_os = "macos")]
+            {
+                let _operation = match control_state().operation.lock() {
+                    Ok(lock) => lock,
+                    Err(_) => return String::new(),
+                };
+                match vpn_core::browser_proxy::settings().and_then(|s| vpn_core::browser_proxy::apply_direct(&s)) {
+                    Ok(_) => String::new(),
+                    Err(error) => format!("Прямой прокси не запустился: {error}"),
+                }
+            }
+            #[cfg(windows)]
+            {
+                windows::start_browser_proxy()
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                String::new()
+            }
+        })
+        .await
+    }
     /// Set the server profile used by MCP requests without an explicit profile.
     pub fn select_profile(profile: String) -> String {
         #[cfg(unix)]
@@ -159,6 +268,15 @@ impl Vpn {
     pub async fn status() -> String {
         #[cfg(windows)]
         { return if windows::status() { "Подключено" } else { "Отключено" }.into(); }
+        #[cfg(target_os = "macos")]
+        // In proxy mode the tunnel may still be up (the switch does not stop it): connected means either runs.
+        if let Ok(Some(_)) = proxy_target() {
+            return background(move || {
+                let tunnel = vpn_core::helper::status().unwrap_or(false);
+                vpn_core::probe::set_tunnel_up(tunnel);
+                if tunnel || vpn_core::browser_proxy::running().vpn.is_some() { "Подключено".into() } else { "Отключено".into() }
+            }).await;
+        }
         #[cfg(unix)]
         background(move || match vpn_core::helper::status() {
             Ok(true) => {
@@ -192,6 +310,10 @@ impl Vpn {
                 } else { Err("В Windows доступны только импортированные конфигурации".into()) }; }
                 #[cfg(unix)]
                 if p["kind"] == "imported" {
+                    #[cfg(target_os = "macos")]
+                    if let Some(port) = proxy_target()? {
+                        return vpn_core::browser_proxy::start_vpn(p["id"].as_str().unwrap_or(""), port);
+                    }
                     vpn_core::vpn_control::connect_imported_inner(
                         &Default::default(),
                         p["id"].as_str().unwrap_or(""),
@@ -211,7 +333,14 @@ impl Vpn {
                 Ok(lock) => lock,
                 Err(_) => return "Ошибка: управление VPN недоступно".into(),
             };
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
+            let result = match proxy_target() {
+                // Disconnect stops whatever runs: the VPN proxy and the tunnel, if it is still up.
+                Ok(Some(_)) => vpn_core::browser_proxy::stop_vpn().and_then(|_| vpn_core::vpn_control::stop_vpn_inner(&Default::default())),
+                Ok(None) => vpn_core::vpn_control::stop_vpn_inner(&Default::default()),
+                Err(error) => Err(error),
+            };
+            #[cfg(all(unix, not(target_os = "macos")))]
             let result = vpn_core::vpn_control::stop_vpn_inner(&Default::default());
             #[cfg(windows)]
             let result = windows::disconnect();
@@ -219,6 +348,35 @@ impl Vpn {
                 Ok(()) => "Отключено".into(),
                 Err(e) => format!("Ошибка: {e}"),
             }
+        })
+        .await
+    }
+    /// Stop every local service before the app exits: VPN tunnel and helper children, browser proxy, MCP server and probes.
+    pub async fn shutdown() -> String {
+        background(move || {
+            let mut errors = Vec::new();
+            #[cfg(unix)]
+            {
+                let _operation = control_state().operation.lock().ok();
+                if let Err(error) = vpn_core::vpn_control::shutdown_all(&Default::default()) {
+                    errors.push(error);
+                }
+                if let Err(error) = control::shutdown() {
+                    errors.push(format!("MCP: {error}"));
+                }
+                vpn_core::probe::set_tunnel_up(false);
+            }
+            #[cfg(windows)]
+            {
+                if let Err(error) = windows::disconnect() {
+                    errors.push(format!("VPN: {error}"));
+                }
+                if let Err(error) = windows::stop_all_proxies() {
+                    errors.push(format!("прокси: {error}"));
+                }
+            }
+            stop_probes();
+            if errors.is_empty() { String::new() } else { format!("Ошибка остановки: {}", errors.join("; ")) }
         })
         .await
     }
@@ -422,6 +580,9 @@ impl Vpn {
     pub async fn mcp_settings() -> String { "{\"available\":false,\"enabled\":false}".into() }
     /// MCP is unavailable in the browser.
     pub async fn set_mcp_enabled(_enabled: bool) -> String { "MCP доступен только в установленном клиенте".into() }
+    pub async fn browser_proxy_status() -> String { "{\"available\":false,\"port\":10809,\"mode\":\"vpn\",\"running\":null}".into() }
+    pub async fn set_browser_proxy_settings(_connect: String, _proxy_port: String, _direct_enabled: bool, _direct_port: String) -> String { "Прокси для браузера доступен только в установленном клиенте".into() }
+    pub async fn start_browser_proxy() -> String { String::new() }
     /// Profile selection is unavailable in a browser.
     pub fn select_profile(_profile: String) -> String { String::new() }
     /// Return an empty profile list for the browser UI.
@@ -432,6 +593,8 @@ impl Vpn {
     pub async fn connect(_profile: String) -> String { "Подключение VPN доступно только в установленном клиенте".into() }
     /// VPN connections require the installed native client.
     pub async fn disconnect() -> String { "Управление VPN доступно только в установленном клиенте".into() }
+    /// No local services run in the browser.
+    pub async fn shutdown() -> String { String::new() }
     /// Profile imports require the installed native client.
     pub async fn import(_text: String) -> String { "Импорт доступен только в установленном клиенте".into() }
     /// Profile management requires the installed native client.

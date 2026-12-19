@@ -28,6 +28,9 @@ struct ProcessRecord {
     privileged: bool,
     #[serde(default)]
     tun_name: Option<String>,
+    /// A browser proxy that dials out of the physical interface: it runs without the VPN and survives it.
+    #[serde(default)]
+    direct: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct DnsJournal {
@@ -42,14 +45,20 @@ fn app_support_path(name: &str) -> Result<PathBuf, String> {
         .join("Library/Application Support/VpnClient")
         .join(name))
 }
-fn record_path() -> Result<PathBuf, String> {
-    app_support_path("xray-process.json")
+/// The record of the process this app runs. The browser proxy that dials out of the physical interface keeps its
+/// own record, so that no tunnel or VPN-mode call can see it, and it can run next to the other two.
+fn record_path(direct: bool) -> Result<PathBuf, String> {
+    app_support_path(if direct {
+        "browser-proxy-direct.json"
+    } else {
+        "xray-process.json"
+    })
 }
 fn dns_journal_path() -> Result<PathBuf, String> {
     app_support_path("tun-dns-journal.json")
 }
-fn read_record() -> Result<Option<ProcessRecord>, String> {
-    match std::fs::read(record_path()?) {
+fn read_record(direct: bool) -> Result<Option<ProcessRecord>, String> {
+    match std::fs::read(record_path(direct)?) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|_| "Invalid Xray process record".into()),
@@ -71,7 +80,7 @@ fn process_matches(record: &ProcessRecord) -> bool {
         })
 }
 fn persist_record(record: &ProcessRecord) -> Result<(), String> {
-    let path = record_path()?;
+    let path = record_path(record.direct)?;
     std::fs::create_dir_all(path.parent().ok_or("Invalid Xray record path")?)
         .map_err(|e| e.to_string())?;
     let mut file = OpenOptions::new()
@@ -84,8 +93,8 @@ fn persist_record(record: &ProcessRecord) -> Result<(), String> {
         .and_then(|_| file.sync_all())
         .map_err(|e| e.to_string())
 }
-fn remove_record() -> Result<(), String> {
-    match std::fs::remove_file(record_path()?) {
+fn remove_record(direct: bool) -> Result<(), String> {
+    match std::fs::remove_file(record_path(direct)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -224,20 +233,22 @@ fn choose_tun_name() -> Result<String, String> {
     }
     Err("Не удалось найти свободный интерфейс utun".into())
 }
-fn ensure_startable(state: &mut Option<ActiveXray>) -> Result<(), String> {
+fn ensure_startable(state: &mut Option<ActiveXray>, direct: bool) -> Result<(), String> {
     if let Some(active) = state.as_ref() {
         if process_matches(&active.record) {
             return Err("Xray уже запущен".into());
         }
         *state = None;
     }
-    if let Some(record) = read_record()? {
+    if let Some(record) = read_record(direct)? {
         if process_matches(&record) {
-            return Err(
-                "Уже работает предыдущий процесс Xray. Отключите VPN перед подключением.".into(),
-            );
+            return Err(if direct {
+                "Прямой прокси уже работает на другом процессе.".into()
+            } else {
+                "Уже работает предыдущий процесс Xray. Отключите VPN перед подключением.".into()
+            });
         }
-        remove_record()?;
+        remove_record(direct)?;
     }
     Ok(())
 }
@@ -258,10 +269,14 @@ fn config_file(config: &serde_json::Value) -> Result<(tempfile::TempDir, PathBuf
     file.sync_all().map_err(|e| e.to_string())?;
     Ok((dir, path))
 }
-fn validate_xray(executable: &str, config: &std::path::Path) -> Result<(), String> {
-    let check = Command::new(executable)
-        .args(["run", "-test", "-config"])
-        .arg(config)
+fn validate_xray(executable: &str, config: &std::path::Path, asset_dir: &str) -> Result<(), String> {
+    let mut command = Command::new(executable);
+    command.args(["run", "-test", "-config"]).arg(config);
+    if !asset_dir.is_empty() {
+        // Geo rules (geoip:/geosite:) are checked against the data files while the config is loaded.
+        command.env("XRAY_LOCATION_ASSET", asset_dir);
+    }
+    let check = command
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -295,23 +310,68 @@ fn stop_record(record: &ProcessRecord) -> Result<(), String> {
             return Err("Xray не остановился; журнал процесса сохранён.".into());
         }
     }
-    remove_record()?;
+    remove_record(record.direct)?;
     Ok(())
 }
 
 pub fn start(state: &XrayState, executable: String, link: String) -> Result<String, String> {
     let mut active = state.0.lock().map_err(|_| "Xray state is unavailable")?;
-    ensure_startable(&mut active)?;
+    ensure_startable(&mut active, false)?;
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("Не удалось выбрать локальный порт: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let config = crate::profile::vless_config(&link, port)?;
-    let (dir, path) = config_file(&config)?;
-    validate_xray(&executable, &path)?;
     drop(listener);
-    let mut child = Command::new(&executable)
-        .args(["run", "-config"])
-        .arg(&path)
+    launch(&mut active, executable, config, port, "", false)
+}
+
+/// Run Xray with a ready configuration whose inbound listens on `port` (loopback). Without the TUN helper,
+/// so it needs no administrator rights and leaves the system routes alone.
+pub fn start_with_config(
+    state: &XrayState,
+    executable: String,
+    config: serde_json::Value,
+    port: u16,
+    asset_dir: &str,
+    direct: bool,
+) -> Result<String, String> {
+    let mut active = state.0.lock().map_err(|_| "Xray state is unavailable")?;
+    ensure_startable(&mut active, direct)?;
+    if port == 0 {
+        return Err("Некорректный порт прокси".into());
+    }
+    TcpListener::bind(("127.0.0.1", port))
+        .map_err(|_| format!("Порт {port} уже занят другой программой"))?;
+    launch(&mut active, executable, config, port, asset_dir, direct)
+}
+
+/// The port of the running browser proxy of the given kind, if any.
+pub fn running_proxy(direct: bool) -> Option<u16> {
+    read_record(direct)
+        .ok()
+        .flatten()
+        .filter(|record| !record.privileged && record.port != 0 && process_matches(record))
+        .map(|record| record.port)
+}
+
+/// Spawn Xray with `config` and wait until its inbound accepts connections. An empty `asset_dir` keeps the
+/// environment of the caller (Xray then reads geo files next to the binary).
+fn launch(
+    active: &mut Option<ActiveXray>,
+    executable: String,
+    config: serde_json::Value,
+    port: u16,
+    asset_dir: &str,
+    direct: bool,
+) -> Result<String, String> {
+    let (dir, path) = config_file(&config)?;
+    validate_xray(&executable, &path, asset_dir)?;
+    let mut command = Command::new(&executable);
+    command.args(["run", "-config"]).arg(&path);
+    if !asset_dir.is_empty() {
+        command.env("XRAY_LOCATION_ASSET", asset_dir);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -340,6 +400,7 @@ pub fn start(state: &XrayState, executable: String, link: String) -> Result<Stri
         port,
         privileged: false,
         tun_name: None,
+        direct,
     };
     if let Err(error) = persist_record(&record) {
         let _ = child.kill();
@@ -350,7 +411,7 @@ pub fn start(state: &XrayState, executable: String, link: String) -> Result<Stri
     if let Err(error) = dir.close() {
         let _ = child.kill();
         let _ = child.wait();
-        let _ = remove_record();
+        let _ = remove_record(direct);
         return Err(format!(
             "Не удалось удалить временную конфигурацию: {error}"
         ));
@@ -363,7 +424,7 @@ pub fn start(state: &XrayState, executable: String, link: String) -> Result<Stri
         child: Some(child),
         record,
     });
-    Ok(format!("Xray запущен; SOCKS-прокси: 127.0.0.1:{port}."))
+    Ok(format!("Xray запущен; локальный прокси: 127.0.0.1:{port}."))
 }
 
 pub fn start_tun(
@@ -380,7 +441,7 @@ pub fn start_tun(
         return Err("Недопустимое имя сетевой службы macOS".into());
     }
     let mut active = state.0.lock().map_err(|_| "Xray state is unavailable")?;
-    ensure_startable(&mut active)?;
+    ensure_startable(&mut active, false)?;
     let dns_path = dns_journal_path()?;
     if dns_path.exists() {
         return Err("Найден журнал DNS предыдущего подключения. Отключите или восстановите TUN перед подключением.".into());
@@ -396,7 +457,7 @@ pub fn start_tun(
     let tun_name = choose_tun_name()?;
     let config = crate::profile::vless_xhttp_tun_config(&link, &tun_name)?;
     let (dir, path) = config_file(&config)?;
-    validate_xray(&executable, &path)?;
+    validate_xray(&executable, &path, "")?;
     let config_path = path.to_string_lossy().into_owned();
     let log_path = dir.path().join("xray.log");
     let shell = format!(
@@ -427,6 +488,7 @@ pub fn start_tun(
         port: 0,
         privileged: true,
         tun_name: Some(tun_name.clone()),
+        direct: false,
     };
     let mut ready = false;
     for _ in 0..100 {
@@ -475,7 +537,7 @@ pub fn start_tun(
     }
     if let Err(error) = dir.close() {
         let _ = stop_record(&record);
-        let _ = remove_record();
+        let _ = remove_record(false);
         let recovery = recover_dns_after_failed_start(&journal);
         return Err(recovery
             .err()
@@ -493,24 +555,47 @@ pub fn start_tun(
 
 pub fn stop(state: &XrayState) -> Result<(), String> {
     let mut active = state.0.lock().map_err(|_| "Xray state is unavailable")?;
+    if active.is_some() {
+        stop_owned(&mut active)?;
+    } else if let Some(record) = read_record(false)? {
+        stop_record(&record)?;
+    }
+    restore_tun_dns()
+}
+/// Stops the process this state started, if it started one.
+fn stop_owned(active: &mut Option<ActiveXray>) -> Result<(), String> {
     if let Some(mut running) = active.take() {
         if let Some(child) = running.child.as_mut() {
             if child.try_wait().map_err(|e| e.to_string())?.is_none() {
                 child.kill().map_err(|e| e.to_string())?;
             }
             child.wait().map_err(|e| e.to_string())?;
-            remove_record()?;
+            remove_record(running.record.direct)?;
         } else {
             stop_record(&running.record)?;
         }
-    } else if let Some(record) = read_record()? {
-        stop_record(&record)?;
     }
-    restore_tun_dns()
+    Ok(())
+}
+/// Stops the browser proxy of one kind: the process this state started, or the one recorded for that kind.
+/// Never touches the other kind, the TUN process or DNS.
+pub fn stop_proxy(state: &XrayState, direct: bool) -> Result<(), String> {
+    let mut active = state.0.lock().map_err(|_| "Xray state is unavailable")?;
+    if active.is_some() {
+        return stop_owned(&mut active);
+    }
+    match read_record(direct)? {
+        Some(record) if !record.privileged => stop_record(&record),
+        _ => Ok(()),
+    }
 }
 impl Drop for XrayState {
     fn drop(&mut self) {
-        let _ = stop(self);
+        // Only a process this state started. A fallback to the shared record here is what used to stop the
+        // browser proxy whenever a temporary state was dropped at the end of a tunnel call.
+        if let Ok(mut active) = self.0.lock() {
+            let _ = stop_owned(&mut active);
+        }
     }
 }
 pub fn active_port(state: &XrayState) -> Result<u16, String> {
@@ -522,14 +607,20 @@ pub fn active_port(state: &XrayState) -> Result<u16, String> {
         _ => Err("Xray SOCKS-прокси не запущен".into()),
     }
 }
+/// A running browser proxy that dials out of the physical interface (see `ProcessRecord::direct`).
+pub fn is_direct_proxy() -> bool {
+    read_record(true).ok().flatten().is_some_and(|record| {
+        record.direct && !record.privileged && process_matches(&record)
+    })
+}
 pub fn has_running_process() -> bool {
-    read_record()
+    read_record(false)
         .ok()
         .flatten()
         .is_some_and(|record| process_matches(&record))
 }
 pub fn is_tun_process() -> bool {
-    read_record().ok().flatten().is_some_and(|record| {
+    read_record(false).ok().flatten().is_some_and(|record| {
         record.privileged && record.tun_name.is_some() && process_matches(&record)
     })
 }

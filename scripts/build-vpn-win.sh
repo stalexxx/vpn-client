@@ -20,7 +20,9 @@ else
 fi
 APP="$STAGE/package/VPNClient"
 [ -f "$APP/VPNClient.exe" ] || { echo "Missing Native Shell Windows executable" >&2; exit 1; }
-mkdir -p "$STAGE/xray" "$STAGE/wintun" "$APP/bin" "$APP/resources"
+mkdir -p "$STAGE/xray" "$STAGE/wintun" "$APP/bin" "$APP/resources" "$APP/nsh"
+# The window/notifications and taskbar icon: nsh package writes it from --icon; keep a copy if the packager omitted it.
+[ -f "$APP/nsh/icon.ico" ] || cp "$ROOT/assets/icon.ico" "$APP/nsh/icon.ico"
 unzip -q "$XRAY_ZIP" -d "$STAGE/xray"
 unzip -q "$WINTUN_ZIP" -d "$STAGE/wintun"
 cp "$STAGE/xray/xray.exe" "$APP/bin/vpnclient-xray.exe"

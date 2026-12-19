@@ -4,7 +4,7 @@ VPN client for macOS, Windows, Android and Linux. Import configuration links or 
 
 ## VPN Client
 
-Install Rust and Native Shell CLI 0.9.0. From the repository root:
+Install Rust and Native Shell CLI 0.10.1 (`nsh upgrade stable`). From the repository root:
 
 ```sh
 nsh check vpn-client

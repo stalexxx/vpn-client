@@ -178,3 +178,114 @@ test("opens subscription routing, saves edits and can clear it", async () => {
   await app.waitUntil(() => saved.length === 2);
   expect(saved[1]).toBe("");
 });
+
+test("saves the proxy settings: connect target, proxy port and the direct option", async () => {
+  const saved: unknown[][] = [];
+  const profiles = [{ kind: "imported", label: "a.example.com · One", id: "11111111111111111111111111111111" }];
+  const app = await open("./App.tsx", {
+    modules: {
+      "vpnclient/native": {
+        "Vpn.profiles": () => JSON.stringify({ profiles }),
+        "Vpn.profileGroups": () => JSON.stringify({ groups: [] }),
+        "Vpn.settings": () => JSON.stringify({ bypass: { entries: [], bittorrent: false }, log: null }),
+        "Vpn.mcpSettings": () => JSON.stringify({ available: false, enabled: false, active: false }),
+        "Vpn.status": () => "Отключено",
+        "Vpn.selectProfile": () => "",
+        "Vpn.startBrowserProxy": () => "",
+        // Like the bridge: the status is what was saved last.
+        "Vpn.browserProxyStatus": () => {
+          const [connect, port, direct, directPort] = saved.length ? saved[saved.length - 1] as [string, string, boolean, string] : ["vpn", "10809", false, "10810"];
+          return JSON.stringify({ available: true, connect, proxyPort: Number(port), directEnabled: direct, directPort: Number(directPort), running: { direct: null, vpn: null } });
+        },
+        "Vpn.setBrowserProxySettings": (...args: unknown[]) => { saved.push(args); return "Прямой прокси работает на порту 10810"; },
+      },
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Конфигурации · 1"));
+  await app.press("Настройки");
+  await app.waitUntil(() => app.texts().includes("Прокси для браузера"));
+  await app.press("☐ Прямой прокси без VPN — запускать автоматически");
+  await app.waitUntil(() => saved.length === 1);
+  await app.press("○ Прокси через выбранную конфигурацию");
+  await app.waitUntil(() => saved.length === 2);
+  // Every choice is saved at once, so reopening the settings keeps it. The direct option is kept even while the proxy replaces the VPN.
+  expect(saved).toEqual([["vpn", "10809", true, "10810"], ["proxy", "10809", true, "10810"]]);
+});
+
+test("close button minimizes the window instead of closing the app", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    modules: {
+      "vpnclient/native": {
+        "Vpn.profiles": () => JSON.stringify({ profiles: [] }),
+        "Vpn.profileGroups": () => JSON.stringify({ groups: [] }),
+      },
+    },
+  });
+  await app.window("main").pressClose();
+  expect(app.window("main").state()?.minimized).toBe(true);
+  expect(app.quit()).toBe(false);
+  expect(app.windowIds()).toContain("main");
+});
+
+test("quit asks to disconnect VPN and cancels when declined", async () => {
+  const shutdowns: number[] = [];
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    modules: {
+      "vpnclient/native": {
+        "Vpn.profiles": () => JSON.stringify({ profiles: [] }),
+        "Vpn.profileGroups": () => JSON.stringify({ groups: [] }),
+        "Vpn.status": () => "Подключено",
+        "Vpn.stats": () => JSON.stringify({}),
+        "Vpn.shutdown": () => { shutdowns.push(1); return ""; },
+      },
+    },
+  });
+  app.onDialog(() => "Отмена");
+  await app.quitRequest();
+  expect(app.dialogs()).toHaveLength(1);
+  expect(app.dialogs()[0].title).toBe("Выйти из VPN Client?");
+  expect(app.dialogs()[0].buttons).toContain("Отключить и выйти");
+  expect(shutdowns).toHaveLength(0);
+  expect(app.quit()).toBe(false);
+});
+
+test("quit stops every local service and exits when confirmed", async () => {
+  const shutdowns: number[] = [];
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    modules: {
+      "vpnclient/native": {
+        "Vpn.profiles": () => JSON.stringify({ profiles: [] }),
+        "Vpn.profileGroups": () => JSON.stringify({ groups: [] }),
+        "Vpn.status": () => "Подключено",
+        "Vpn.stats": () => JSON.stringify({}),
+        "Vpn.shutdown": () => { shutdowns.push(1); return ""; },
+      },
+    },
+  });
+  app.onDialog(() => "Отключить и выйти");
+  await app.quitRequest();
+  expect(shutdowns).toHaveLength(1);
+  expect(app.quit()).toBe(true);
+});
+
+test("quit stops services even when VPN is already disconnected", async () => {
+  let shutdowns = 0;
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    modules: {
+      "vpnclient/native": {
+        "Vpn.profiles": () => JSON.stringify({ profiles: [] }),
+        "Vpn.profileGroups": () => JSON.stringify({ groups: [] }),
+        "Vpn.status": () => "Отключено",
+        "Vpn.shutdown": () => { shutdowns++; return ""; },
+      },
+    },
+  });
+  await app.quitRequest();
+  expect(app.dialogs()).toHaveLength(0);
+  expect(shutdowns).toBe(1);
+  expect(app.quit()).toBe(true);
+});

@@ -856,6 +856,7 @@ mod tests {
 }
 
 pub mod awglink;
+pub mod browser_proxy;
 pub mod groups;
 pub mod probe;
 pub mod profile;

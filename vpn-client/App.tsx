@@ -1,7 +1,7 @@
 import { Clipboard, mount, Scroll, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
+import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
-import { currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
+import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
 import { Vpn } from "vpnclient/native";
 import trayConnected from "./tray-connected.svg";
 import trayDisconnected from "./tray-disconnected.svg";
@@ -26,10 +26,14 @@ function dateText(seconds: number) {
 }
 function bytes(n: number) { return n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} ГБ` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} МБ` : n >= 1024 ? `${(n / 1024).toFixed(1)} КБ` : `${Math.round(n)} Б`; }
 function App() {
-  if (desktopAvailable) {
-    const window = currentWindow();
-    window.set({ titleBar: { style: "hidden", height: 48 }, minSize: { width: 720, height: 600 } });
-    window.setBounds({ size: { width: 840, height: 780 } });
+  const mainWindow = desktopAvailable ? currentWindow() : null;
+  if (mainWindow) {
+    mainWindow.set({ titleBar: { style: "hidden", height: 48 }, minSize: { width: 720, height: 600 }, closeOnPress: false });
+    mainWindow.setBounds({ size: { width: 840, height: 780 } });
+    // The close button (and Cmd/Ctrl+W) folds the window away instead of quitting the app.
+    mainWindow.on("closePress", () => { mainWindow.minimize(); });
+    Application.on("reopen", () => { mainWindow.show(); mainWindow.focus(); });
+    Application.on("quitRequest", () => { void confirmAndQuit(); });
   }
   const profiles = signal<Profile[]>([]);
   const groups = signal<ProfileGroup[]>([]);
@@ -50,6 +54,12 @@ function App() {
   const mcpEnabled = signal(false);
   const mcpAvailable = signal(false);
   const mcpActive = signal(false);
+  const proxyAvailable = signal(false);
+  const proxyConnect = signal<"vpn" | "proxy">("vpn");
+  const proxyPort = signal("10809");
+  const proxyDirect = signal(false);
+  const proxyDirectPort = signal("10810");
+  const proxyRunning = signal<{ direct: number | null; vpn: number | null } | null>(null);
   const armed = signal("");
   const traffic = signal<Record<"vpn" | "direct", Traffic> | null>(null);
   const history = signal<Record<"vpn" | "direct", [number, number][]>>({ vpn: [], direct: [] });
@@ -59,6 +69,8 @@ function App() {
   let ipGeneration = 0;
   let lastConnected = false;
   let polling = false;
+  let quitting = false;
+  let lastTrayStatus = "";
   let previous: Counters | null = null;
   const groupHeights: Record<string, number> = {};
   let dragId = "";
@@ -169,7 +181,19 @@ function App() {
       if (connected) void refreshIp();
       else { ipGeneration++; exitIp.set(""); }
     }
-    if (desktopAvailable) Tray.set({ icon: value === "Подключено" ? trayConnected : trayDisconnected, tooltip: `VPN: ${value}` });
+    if (desktopAvailable && value !== lastTrayStatus) {
+      lastTrayStatus = value;
+      Tray.set({
+        icon: value === "Подключено" ? trayConnected : trayDisconnected,
+        tooltip: `VPN: ${value}`,
+        onClick: () => { mainWindow?.show(); mainWindow?.focus(); },
+        menu: [
+          { label: "Открыть окно", onSelect: () => { mainWindow?.show(); mainWindow?.focus(); } },
+          { type: "separator" },
+          { label: "Выход", onSelect: () => { void confirmAndQuit(); } },
+        ],
+      });
+    }
     if (value !== "Подключено") { previous = null; traffic.set(null); history.set({ vpn: [], direct: [] }); return; }
     const now: Counters | null = JSON.parse(await Vpn.stats());
     if (!now || !now.vpn || !now.direct) { previous = null; traffic.set(null); history.set({ vpn: [], direct: [] }); return; }
@@ -197,20 +221,74 @@ function App() {
     if (data.error) { message.set(`Ошибка: ${data.error}`); return; }
     groups.set(data.groups);
   }
+  function applyBrowserProxy(proxy: any) {
+    if (proxy.error) { message.set(`Ошибка прокси: ${proxy.error}`); return; }
+    proxyAvailable.set(proxy.available);
+    if (!proxy.available) return;
+    proxyConnect.set(proxy.connect === "proxy" ? "proxy" : "vpn");
+    proxyPort.set(String(proxy.proxyPort)); proxyDirect.set(Boolean(proxy.directEnabled)); proxyDirectPort.set(String(proxy.directPort));
+    proxyRunning.set(proxy.running ?? null);
+  }
   async function openSettings() {
     settingsLoaded.set(false);
-    const [data, mcp] = await Promise.all([Vpn.settings(), Vpn.mcpSettings()]).then(values => values.map(value => JSON.parse(value)));
+    const [data, mcp, proxy] = await Promise.all([Vpn.settings(), Vpn.mcpSettings(), Vpn.browserProxyStatus()]).then(values => values.map(value => JSON.parse(value)));
     if (data.error) { message.set(`Ошибка: ${data.error}`); return; }
     if (mcp.error) { message.set(`Ошибка MCP: ${mcp.error}`); return; }
     mcpAvailable.set(mcp.available); mcpEnabled.set(mcp.enabled); mcpActive.set(mcp.active);
+    applyBrowserProxy(proxy);
     entries.set(data.bypass.entries.join("\n")); bittorrent.set(data.bypass.bittorrent);
     log.set(data.log); logSaved.set(data.log); settingsLoaded.set(true); page.set("settings");
+  }
+  // Saves and applies the proxy settings. Toggles call it at once, so a choice is never lost by leaving the page.
+  async function saveBrowserProxy(connect = proxyConnect(), port = proxyPort(), direct = proxyDirect(), directPort = proxyDirectPort()) {
+    proxyConnect.set(connect); proxyPort.set(port); proxyDirect.set(direct); proxyDirectPort.set(directPort);
+    await run(async () => {
+      message.set(await Vpn.setBrowserProxySettings(connect, port, direct, directPort));
+      applyBrowserProxy(JSON.parse(await Vpn.browserProxyStatus()));
+    });
+  }
+  // Only what is running: the typed ports in the settings are left alone.
+  async function refreshProxyRunning() {
+    try {
+      const status = JSON.parse(await Vpn.browserProxyStatus());
+      if (status.available) proxyRunning.set(status.running ?? null);
+    } catch (error) {
+      message.set(`Ошибка прокси: ${error}`);
+    }
+  }
+  function proxyStatusText(): string {
+    const r = proxyRunning();
+    const parts = [r?.vpn != null ? `через VPN: 127.0.0.1:${r.vpn}` : null, r?.direct != null ? `напрямую: 127.0.0.1:${r.direct}` : null].filter(Boolean);
+    return parts.length ? `Работает ${parts.join(", ")}` : "Прокси сейчас не работает";
   }
   async function run(work: () => Promise<void>) {
     if (busy()) return;
     busy.set(true);
     try { await work(); } catch (error) { message.set(`Ошибка: ${error}`); }
     finally { busy.set(false); }
+  }
+  async function confirmAndQuit() {
+    if (quitting) return;
+    quitting = true;
+    try {
+      const current = await Vpn.status();
+      if (current === "Подключено") {
+        const answer = await AlertDialog.show({
+          title: "Выйти из VPN Client?",
+          description: "VPN подключён. Отключить VPN и выйти?",
+          actions: [
+            { id: "cancel", label: "Отмена", role: "cancel" },
+            { id: "quit", label: "Отключить и выйти", role: "destructive" },
+          ],
+        });
+        if (answer.action !== "quit") { Application.cancelQuitRequest(); return; }
+      }
+      await Vpn.shutdown();
+      Application.quit();
+    } catch (error) {
+      message.set(`Ошибка: ${error}`);
+      Application.cancelQuitRequest();
+    } finally { quitting = false; }
   }
   async function selectProfile(p: Profile) {
     if (busy() || key(p) === selected()) return;
@@ -256,9 +334,12 @@ function App() {
     await run(async () => { message.set(await Vpn.subscriptionAction(action, id)); armed.set(""); await refreshProfiles(); await refreshGroups(); });
   }
   void Vpn.startControl().then(error => { if (error) message.set(error); });
+  void Vpn.startBrowserProxy().then(error => { if (error) message.set(error); });
+  void Vpn.browserProxyStatus().then(value => applyBrowserProxy(JSON.parse(value))).catch(error => message.set(`Ошибка прокси: ${error}`));
   void refreshStatus().then(() => { void refreshProfiles(); void refreshGroups(); Vpn.startProbes(); refreshProbes(); });
   setInterval(() => { void refreshStatus(); }, 1000);
   setInterval(refreshProbes, 5000);
+  setInterval(() => { void refreshProxyRunning(); }, 5000);
   function Header() {
     // Windows draws its window buttons on the right, so keep the logo and version on the left there.
     const leftAligned = platform() === "windows";
@@ -273,15 +354,26 @@ function App() {
     </View>;
   }
 
+  // In proxy mode the status is about the proxy, not the tunnel.
+  function statusLabel(): string {
+    if (proxyConnect() !== "proxy") return status();
+    // "Подключено" means the tunnel or the proxy: the proxy label only when the proxy is what runs.
+    if (status() === "Подключено") return proxyRunning()?.vpn != null ? "Прокси подключён" : "Подключено";
+    if (status() === "Отключено") return "Прокси отключён";
+    return status();
+  }
   function ConnectionPanel() {
     return <View style={{ flex: 1, backgroundColor: "#101a30", backgroundImage: "linear-gradient(145deg, #242039 0%, #131c31 50%, #0c2531 100%)", borderColor: "#39435d", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
           <View role="button" onPress={() => { const p = profiles().find(p => key(p) === selected()); if (status() === "Подключено") { void run(async () => { message.set(await Vpn.disconnect()); await refreshStatus(); }); } else if (p) { void run(async () => { message.set(await Vpn.connect(JSON.stringify(p))); await refreshStatus(); if (lastConnected) void refreshIp(); }); } }} style={{ width: 150, height: 150, borderRadius: 75, borderWidth: 2, borderColor: status() === "Подключено" ? "#d2adff" : "#84daef", backgroundColor: "#171a30", backgroundImage: "linear-gradient(145deg, #2d2948 0%, #14192c 85%)", boxShadow: status() === "Подключено" ? "0px 0px 30px #b084ff66" : "0px 0px 26px #54c8eb55", alignItems: "center", justifyContent: "center", gap: 6 }}>
             <Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#75d9ff", fontSize: 43 }}>⏻</Text>
             <Text style={{ color: "#ffffff", fontSize: 15 }}>{status() === "Подключено" ? "Отключить" : "Подключить"}</Text>
           </View>
-          <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{status()}</Text></View>
+          {proxyConnect() === "proxy" && <Text style={{ color: "#a8c6e8", fontSize: 12 }}>{`Кнопка подключает прокси на порту ${proxyPort()}`}</Text>}
+          <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{statusLabel()}</Text></View>
           <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
           {Boolean(exitIp()) && <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>IP {exitIp()}</Text></View>}
+          {proxyRunning()?.direct != null && <Text style={{ color: "#7fd8c8", fontSize: 12, marginTop: 6 }}>{`Прямой прокси: 127.0.0.1:${proxyRunning()!.direct}`}</Text>}
+          {proxyRunning()?.vpn != null && <Text style={{ color: "#7fd8c8", fontSize: 12 }}>{`Прокси через VPN: 127.0.0.1:${proxyRunning()!.vpn}`}</Text>}
         </View>;
   }
 
@@ -344,7 +436,7 @@ function App() {
       const assigned = new Set(groups().flatMap(g => g.members));
       return profiles().filter(p => !assigned.has(key(p)));
     }
-    return <View style={{ flex: 4, minWidth: 270, backgroundColor: "#19232d", borderWidth: 1, borderColor: "#303d49", borderRadius: 14, padding: 14, gap: 12 }}>
+    return <View style={{ flex: 5, minWidth: 300, backgroundColor: "#19232d", borderWidth: 1, borderColor: "#303d49", borderRadius: 14, padding: 14, gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <Text style={{ color: dragging() ? "#83d3c2" : "#f2f5ff", fontSize: 19, fontWeight: "bold" }}>{dragging() ? "Перемещение группы…" : `Конфигурации · ${profiles().length}`}</Text>
           <View role="button" onPress={() => { Vpn.probeNow(); refreshProbes(); void refreshProfiles(); }}><Text style={{ color: "#99aac3", fontSize: 13 }}>Обновить пинги</Text></View>
@@ -410,6 +502,26 @@ function App() {
       {log() !== null && <Button label={`${log() === "info" ? "☑" : "☐"} Подробный журнал Xray (содержит адреса сайтов)`} press={() => log.set(log() === "info" ? "warning" : "info")} />}
       {mcpAvailable() ? <Button label={`${mcpEnabled() ? "☑" : "☐"} Локальное управление MCP`} press={() => { void run(async () => { const enabled = !mcpEnabled(); const error = await Vpn.setMcpEnabled(enabled); if (error) message.set(error); else { mcpEnabled.set(enabled); mcpActive.set(enabled); message.set(enabled ? "MCP включён" : "MCP выключен"); } }); }} /> : <Text style={{ color: "#92a6c0" }}>MCP недоступен на этой платформе</Text>}
       {mcpAvailable() && mcpEnabled() && !mcpActive() && <Text style={{ color: "#ffb77a" }}>MCP не запущен. Проверьте, не открыт ли другой клиент VPN, затем выключите и включите MCP.</Text>}
+      <View style={{ gap: 8, backgroundColor: "#14243c", borderRadius: 9, padding: 12 }}>
+        <Text style={labelStyle}>Прокси для браузера</Text>
+        {proxyAvailable() ? <View style={{ gap: 8 }}>
+          <Text style={{ color: "#a8c6e8" }}>Локальный SOCKS5/HTTP-прокси на 127.0.0.1. Системный VPN и системный прокси macOS не меняются.</Text>
+          <Text style={labelStyle}>Кнопка «Подключить» подключает</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <Button label={`${proxyConnect() === "vpn" ? "◉" : "○"} VPN`} press={() => { void saveBrowserProxy("vpn"); }} />
+            <Button label={`${proxyConnect() === "proxy" ? "◉" : "○"} Прокси через выбранную конфигурацию`} press={() => { void saveBrowserProxy("proxy"); }} />
+          </View>
+          <Text style={labelStyle}>Порт прокси через VPN (1024–65535)</Text>
+          <Input value={proxyPort()} onChange={e => proxyPort.set(e.value)} placeholder="10809" style={{ color: "#ffffff", backgroundColor: "#0b1931", padding: 10, width: 120 }} />
+          <Button label={`${proxyDirect() ? "☑" : "☐"} Прямой прокси без VPN — запускать автоматически${proxyConnect() === "proxy" ? " (при прокси вместо VPN не запускается)" : ""}`} press={() => { void saveBrowserProxy(undefined, undefined, !proxyDirect()); }} />
+          <Text style={labelStyle}>Порт прямого прокси (1024–65535)</Text>
+          <Input value={proxyDirectPort()} onChange={e => proxyDirectPort.set(e.value)} placeholder="10810" style={{ color: "#ffffff", backgroundColor: "#0b1931", padding: 10, width: 120 }} />
+          <Text style={{ color: "#92a6c0" }}>{proxyStatusText()}</Text>
+          <Text style={{ color: "#92a6c0", fontSize: 12 }}>Выбор VPN или прокси, прямой прокси и порты сохраняются сразу или по кнопке «Применить порты».</Text>
+          <Text style={{ color: "#92a6c0", fontSize: 12 }}>Firefox: Настройки → Прокси → Ручная настройка → SOCKS v5, 127.0.0.1 и порт; включите «Proxy DNS when using SOCKS v5». Chrome: запуск с --proxy-server=socks5://127.0.0.1:ПОРТ.</Text>
+          <Button label="Применить порты" press={() => { void saveBrowserProxy(); }} />
+        </View> : <Text style={{ color: "#92a6c0" }}>Прокси для браузера недоступен на этой платформе</Text>}
+      </View>
       <Button label="Сохранить" press={() => { if (!settingsLoaded()) return; const lines = entries().split(/\r?\n/).map(x => x.trim()).filter(Boolean); void run(async () => { const result = await Vpn.saveSettings(JSON.stringify({ bittorrent: bittorrent(), entries: lines }), log() !== logSaved() ? (log() || "") : ""); message.set(result); if (!result.startsWith("Ошибка")) logSaved.set(log()); }); }} />
     </View></Scroll>;
   }
@@ -471,13 +583,13 @@ function App() {
   return <View onTouchMove={e => { moveGroupDrag(e.pageY); }} onTouchEnd={e => { endGroupDrag(e.pageY); }} onTouchCancel={e => { endGroupDrag(e.pageY); }} onMouseMove={e => { moveGroupDrag(e.pagePosition.y); }} onMouseUp={e => { endGroupDrag(e.pagePosition.y); }} style={{ flex: 1, backgroundColor: "#10171e", padding: 16, gap: 12 }}>
     <Header />
     {page() !== "settings" && <View style={{ flex: 1, flexDirection: "row", gap: 12, minHeight: 0 }}>
-      <View style={{ flex: 5, gap: 10, minWidth: 0 }}>
+      <View style={{ flex: 3, gap: 10, minWidth: 0 }}>
     <ConnectionPanel />
     <TrafficPanels />
       </View>
     <ServersPanel />
     </View>}
-    {page() === "settings" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => { page.set("profiles"); void refreshProfiles(); }} /></View>}
+    {page() === "settings" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => { if (proxyAvailable()) void saveBrowserProxy(); page.set("profiles"); void refreshProfiles(); }} /></View>}
     {page() === "settings" && <SettingsPanel />}
     <Footer />
     {details() && <DetailsDialog />}
