@@ -1,0 +1,20 @@
+[package]
+name = "admin-topcoat"
+version = "0.1.0"
+edition = "2021"
+
+# Standalone: detach from the repository-root workspace (client core in `../src`).
+[workspace]
+
+[dependencies]
+topcoat = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+base64 = "0.22"
+# Vendored copy of the pre-0.4.2 `vpn-core` (panel/AWG/SSH server administration),
+# frozen at 41f2b68^; the current root crate no longer provides this API.
+vpn-core = { path = "core" }
+getrandom = "0.3"
+url = "2"
