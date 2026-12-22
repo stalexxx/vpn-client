@@ -39,7 +39,8 @@ pub fn restrict_path(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-/// Per-user application data directory (`~/Library/Application Support/VpnClient`, `%APPDATA%\VpnClient`).
+/// Per-user application data directory (`~/Library/Application Support/VpnClient`, `%APPDATA%\VpnClient`,
+/// on Android the app's private files directory, which NSH exposes through `ndk-context`).
 pub fn data_dir() -> Result<std::path::PathBuf, String> {
     #[cfg(windows)]
     {
@@ -47,12 +48,43 @@ pub fn data_dir() -> Result<std::path::PathBuf, String> {
             .map(|d| std::path::PathBuf::from(d).join("VpnClient"))
             .ok_or_else(|| "APPDATA is unavailable".to_owned())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        android_files_dir().map(|d| d.join("VpnClient"))
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         std::env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join("Library/Application Support/VpnClient"))
             .ok_or_else(|| "HOME is unavailable".to_owned())
     }
+}
+
+#[cfg(target_os = "android")]
+fn android_files_dir() -> Result<std::path::PathBuf, String> {
+    use jni::objects::{JObject, JString};
+    let fail = |e: jni::errors::Error| format!("Android files dir unavailable: {e}");
+    let ctx = ndk_context::android_context();
+    // SAFETY: NSH initializes ndk-context (the VM and a global reference to the application
+    // Context) once per process, before any app Rust code runs; both outlive the process.
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(fail)?;
+    let mut env = vm.attach_current_thread().map_err(fail)?;
+    let context = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let dir = env
+        .call_method(&context, "getFilesDir", "()Ljava/io/File;", &[])
+        .map_err(fail)?
+        .l()
+        .map_err(fail)?;
+    let path = env
+        .call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])
+        .map_err(fail)?
+        .l()
+        .map_err(fail)?;
+    let text: String = env
+        .get_string(&JString::from(path))
+        .map_err(fail)?
+        .into();
+    Ok(std::path::PathBuf::from(text))
 }
 
 /// Cryptographically secure random bytes from the OS (`getrandom`: /dev/urandom on Unix, BCryptGenRandom on Windows).

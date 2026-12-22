@@ -40,10 +40,7 @@ struct DnsJournal {
 }
 
 fn app_support_path(name: &str) -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
-    Ok(PathBuf::from(home)
-        .join("Library/Application Support/VpnClient")
-        .join(name))
+    Ok(crate::compat::data_dir()?.join(name))
 }
 /// The record of the process this app runs. The browser proxy that dials out of the physical interface keeps its
 /// own record, so that no tunnel or VPN-mode call can see it, and it can run next to the other two.

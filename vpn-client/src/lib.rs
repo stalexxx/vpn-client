@@ -1,4 +1,8 @@
 use nsh_core::prelude::*;
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+mod qr;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 mod control;
 #[cfg(windows)]
@@ -107,6 +111,9 @@ impl Vpn {
     }
     /// Find the public address through the current route.
     pub async fn exit_ip() -> String {
+        #[cfg(target_os = "android")]
+        return background(android::exit_ip).await;
+        #[cfg(not(target_os = "android"))]
         background(|| vpn_core::probe::exit_ip().unwrap_or_else(|_| "Не удалось получить".into()))
             .await
     }
@@ -266,6 +273,8 @@ impl Vpn {
         .await
     }
     pub async fn status() -> String {
+        #[cfg(target_os = "android")]
+        return background(android::status).await;
         #[cfg(windows)]
         { return if windows::status() { "Подключено" } else { "Отключено" }.into(); }
         #[cfg(target_os = "macos")]
@@ -295,6 +304,9 @@ impl Vpn {
         .await
     }
     pub async fn connect(profile: String) -> String {
+        #[cfg(target_os = "android")]
+        return android::connect(profile).await;
+        #[cfg(not(target_os = "android"))]
         background(move || {
             let result = (|| -> Result<String, String> {
                 #[cfg(unix)]
@@ -327,6 +339,9 @@ impl Vpn {
         .await
     }
     pub async fn disconnect() -> String {
+        #[cfg(target_os = "android")]
+        return background(android::disconnect).await;
+        #[cfg(not(target_os = "android"))]
         background(move || {
             #[cfg(unix)]
             let _operation = match control_state().operation.lock() {
@@ -354,8 +369,9 @@ impl Vpn {
     /// Stop every local service before the app exits: VPN tunnel and helper children, browser proxy, MCP server and probes.
     pub async fn shutdown() -> String {
         background(move || {
-            let mut errors = Vec::new();
-            #[cfg(unix)]
+            let mut errors: Vec<String> = Vec::new();
+            // On Android the VPN service outlives the app's window, as other VPN apps do.
+            #[cfg(all(unix, not(target_os = "android")))]
             {
                 let _operation = control_state().operation.lock().ok();
                 if let Err(error) = vpn_core::vpn_control::shutdown_all(&Default::default()) {
@@ -400,6 +416,17 @@ impl Vpn {
             result.unwrap_or_else(|e| format!("Ошибка: {e}"))
         })
         .await
+    }
+    /// Scan a QR code with the camera (Android): the decoded text, "" when cancelled.
+    pub async fn scan_qr() -> String {
+        #[cfg(target_os = "android")]
+        {
+            qr::scan().await
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            "Ошибка: сканирование QR доступно только на Android".into()
+        }
     }
     /// Remove a profile from the client list: imported profiles are deleted, server profiles are unpinned and stay on the panel.
     pub async fn delete_profile(profile: String) -> String {
@@ -597,6 +624,8 @@ impl Vpn {
     pub async fn shutdown() -> String { String::new() }
     /// Profile imports require the installed native client.
     pub async fn import(_text: String) -> String { "Импорт доступен только в установленном клиенте".into() }
+    /// QR scanning requires the Android client.
+    pub async fn scan_qr() -> String { "Сканирование QR доступно только на Android".into() }
     /// Profile management requires the installed native client.
     pub async fn delete_profile(_profile: String) -> String { "Управление профилями доступно только в установленном клиенте".into() }
     /// Return an empty group list for the browser UI.

@@ -32,6 +32,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// `Contents` of the app whose binaries run. A development run (`nsh run`) executes the binary outside any app
 /// bundle; then the installed app supplies the same helpers and data files.
 const INSTALLED_CONTENTS: &str = "/Applications/VPNClient.app/Contents";
+#[cfg(target_os = "macos")]
 fn app_contents() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bundled = exe
@@ -47,6 +48,7 @@ fn app_contents() -> Result<PathBuf, String> {
     }
     Ok(bundled.to_path_buf())
 }
+#[cfg(target_os = "macos")]
 fn bundle_helpers() -> Result<PathBuf, String> {
     Ok(app_contents()?.join("Helpers"))
 }
@@ -279,6 +281,10 @@ pub fn ensure_installed() -> Result<(), String> {
         thread::sleep(Duration::from_millis(100));
     }
     Err("Системный компонент установлен, но не отвечает с ожидаемой версией. Проверьте журнал /var/log/vpn-client-tun-helper.log.".into())
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn ensure_installed() -> Result<(), String> {
+    Err("Системный компонент недоступен на этой платформе".into())
 }
 #[cfg(target_os = "linux")]
 pub fn ensure_installed() -> Result<(), String> {

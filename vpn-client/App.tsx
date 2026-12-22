@@ -1,4 +1,4 @@
-import { Clipboard, mount, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
 import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
@@ -41,6 +41,9 @@ function App() {
   const dragging = signal("");
   const selected = signal("");
   const page = signal<Page>("profiles");
+  // Below 640pt (phones) the two desktop panes stack into one column. The desktop window's
+  // minimum width is 720, so this never triggers there.
+  const compact = () => windowSize().width < 640;
   const status = signal("Загрузка…");
   const message = signal("");
   const details = signal<Details | null>(null);
@@ -330,6 +333,16 @@ function App() {
   async function importClipboard() {
     await run(async () => { message.set(await Vpn.import(await Clipboard.readText())); await refreshProfiles(); await refreshGroups(); });
   }
+  async function importQr() {
+    await run(async () => {
+      const text = await Vpn.scanQr();
+      if (text.startsWith("Ошибка")) { message.set(text); return; }
+      if (!text) return;
+      message.set(await Vpn.import(text));
+      await refreshProfiles();
+      await refreshGroups();
+    });
+  }
   async function groupAction(action: string, id: string) {
     await run(async () => { message.set(await Vpn.subscriptionAction(action, id)); armed.set(""); await refreshProfiles(); await refreshGroups(); });
   }
@@ -363,7 +376,7 @@ function App() {
     return status();
   }
   function ConnectionPanel() {
-    return <View style={{ flex: 1, backgroundColor: "#101a30", backgroundImage: "linear-gradient(145deg, #242039 0%, #131c31 50%, #0c2531 100%)", borderColor: "#39435d", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
+    return <View style={{ ...(compact() ? { height: 270 } : { flex: 1 }), backgroundColor: "#101a30", backgroundImage: "linear-gradient(145deg, #242039 0%, #131c31 50%, #0c2531 100%)", borderColor: "#39435d", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
           <View role="button" onPress={() => { const p = profiles().find(p => key(p) === selected()); if (status() === "Подключено") { void run(async () => { message.set(await Vpn.disconnect()); await refreshStatus(); }); } else if (p) { void run(async () => { message.set(await Vpn.connect(JSON.stringify(p))); await refreshStatus(); if (lastConnected) void refreshIp(); }); } }} style={{ width: 150, height: 150, borderRadius: 75, borderWidth: 2, borderColor: status() === "Подключено" ? "#d2adff" : "#84daef", backgroundColor: "#171a30", backgroundImage: "linear-gradient(145deg, #2d2948 0%, #14192c 85%)", boxShadow: status() === "Подключено" ? "0px 0px 30px #b084ff66" : "0px 0px 26px #54c8eb55", alignItems: "center", justifyContent: "center", gap: 6 }}>
             <Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#75d9ff", fontSize: 43 }}>⏻</Text>
             <Text style={{ color: "#ffffff", fontSize: 15 }}>{status() === "Подключено" ? "Отключить" : "Подключить"}</Text>
@@ -436,7 +449,7 @@ function App() {
       const assigned = new Set(groups().flatMap(g => g.members));
       return profiles().filter(p => !assigned.has(key(p)));
     }
-    return <View style={{ flex: 5, minWidth: 300, backgroundColor: "#19232d", borderWidth: 1, borderColor: "#303d49", borderRadius: 14, padding: 14, gap: 12 }}>
+    return <View style={{ flex: compact() ? 1 : 5, minWidth: compact() ? 0 : 300, minHeight: compact() ? 160 : 0, backgroundColor: "#19232d", borderWidth: 1, borderColor: "#303d49", borderRadius: 14, padding: 14, gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <Text style={{ color: dragging() ? "#83d3c2" : "#f2f5ff", fontSize: 19, fontWeight: "bold" }}>{dragging() ? "Перемещение группы…" : `Конфигурации · ${profiles().length}`}</Text>
           <View role="button" onPress={() => { Vpn.probeNow(); refreshProbes(); void refreshProfiles(); }}><Text style={{ color: "#99aac3", fontSize: 13 }}>Обновить пинги</Text></View>
@@ -527,9 +540,10 @@ function App() {
   }
 
   function Footer() {
-    return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+    return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
       <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>
       <Button label="Импорт из буфера" press={() => { void importClipboard(); }} />
+      {platform() === "android" && <Button label="Импорт по QR" press={() => { void importQr(); }} />}
       <Button label="Настройки" press={() => { void openSettings(); }} />
     </View>;
   }
@@ -582,8 +596,8 @@ function App() {
   // the stable root touch handlers keep the drag alive and finish it on release.
   return <View onTouchMove={e => { moveGroupDrag(e.pageY); }} onTouchEnd={e => { endGroupDrag(e.pageY); }} onTouchCancel={e => { endGroupDrag(e.pageY); }} onMouseMove={e => { moveGroupDrag(e.pagePosition.y); }} onMouseUp={e => { endGroupDrag(e.pagePosition.y); }} style={{ flex: 1, backgroundColor: "#10171e", padding: 16, gap: 12 }}>
     <Header />
-    {page() !== "settings" && <View style={{ flex: 1, flexDirection: "row", gap: 12, minHeight: 0 }}>
-      <View style={{ flex: 3, gap: 10, minWidth: 0 }}>
+    {page() !== "settings" && <View style={{ flex: 1, flexDirection: compact() ? "column" : "row", gap: 12, minHeight: 0 }}>
+      <View style={compact() ? { gap: 10 } : { flex: 3, gap: 10, minWidth: 0 }}>
     <ConnectionPanel />
     <TrafficPanels />
       </View>

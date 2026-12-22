@@ -4,5 +4,34 @@
   "version": "0.4.5",
   "build": 1,
   "icon": "../assets/icon-1024.png",
-  "rust": "."
+  "rust": ".",
+  "android": {
+    "permissions": [
+      "FOREGROUND_SERVICE",
+      "FOREGROUND_SERVICE_SYSTEM_EXEMPTED",
+      "CAMERA"
+    ],
+    "libraries": [
+      "android/libs/glue.aar",
+      "../android-client/app/libs/engine.aar",
+      "android/libs/amneziawg-android-2.3.7.aar",
+      "android/libs/zxing-android-embedded-4.3.0.aar",
+      "android/libs/zxing-core-3.4.1.jar",
+      "android/libs/relinker-1.4.5.aar",
+      "android/libs/okhttp-android-5.3.0.aar",
+      "android/libs/okhttp-dnsoverhttps-5.3.0.jar",
+      "android/libs/okio-jvm-3.16.2.jar",
+      "android/libs/kotlin-stdlib-2.2.21.jar",
+      "android/libs/startup-runtime-1.2.0.aar",
+      "android/libs/tracing-1.0.0.aar"
+    ],
+    "usesCleartextTraffic": true,
+    "allowBackup": false,
+    "application": [
+      "<service android:name=\"io.vpn.client.XrayService\" android:exported=\"false\" android:permission=\"android.permission.BIND_VPN_SERVICE\" android:foregroundServiceType=\"systemExempted\"><intent-filter><action android:name=\"android.net.VpnService\" /></intent-filter><meta-data android:name=\"android.net.VpnService.SUPPORTS_ALWAYS_ON\" android:value=\"false\" /></service>",
+      "<service android:name=\"io.vpn.client.AwgService\" android:exported=\"false\" android:process=\":awg\" android:foregroundServiceType=\"systemExempted\" />",
+      "<service android:name=\"org.amnezia.awg.backend.AbstractBackend$VpnService\" android:process=\":awg\" android:foregroundServiceType=\"systemExempted\"><meta-data android:name=\"android.net.VpnService.SUPPORTS_ALWAYS_ON\" android:value=\"false\" /></service>",
+      "<service android:name=\"io.vpn.client.VpnTileService\" android:exported=\"true\" android:label=\"VPN\" android:icon=\"@mipmap/ic_launcher\" android:permission=\"android.permission.BIND_QUICK_SETTINGS_TILE\"><intent-filter><action android:name=\"android.service.quicksettings.action.QS_TILE\" /></intent-filter><meta-data android:name=\"android.service.quicksettings.TOGGLEABLE_TILE\" android:value=\"true\" /><meta-data android:name=\"android.service.quicksettings.ACTIVE_TILE\" android:value=\"true\" /></service>"
+    ]
+  }
 }

@@ -75,7 +75,5 @@ pub fn stop_vpn_inner(state: &XrayState) -> Result<(), String> {
 }
 
 pub fn journal_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
-    Ok(std::path::PathBuf::from(home)
-        .join("Library/Application Support/VpnClient/proxy-journal.json"))
+    Ok(crate::compat::data_dir()?.join("proxy-journal.json"))
 }
