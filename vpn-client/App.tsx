@@ -631,15 +631,6 @@ function App() {
   // the stable root touch handlers keep the drag alive and finish it on release.
   return <View onTouchMove={e => { moveGroupDrag(e.pageY); }} onTouchEnd={e => { endGroupDrag(e.pageY); }} onTouchCancel={e => { endGroupDrag(e.pageY); }} onMouseMove={e => { moveGroupDrag(e.pagePosition.y); }} onMouseUp={e => { endGroupDrag(e.pagePosition.y); }} style={{ flex: 1, backgroundColor: "#10171e", padding: 16, paddingTop: platform() === "android" ? "env(safe-area-inset-top)" : 16, gap: 12 }}>
     <Header />
-    {platform() === "android" && menuOpen() && <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
-      <View role="button" accessibilityLabel="Закрыть меню" onPress={() => menuOpen.set(false)} style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }} />
-      <View style={{ position: "absolute", left: 12, top: safeArea().top + 44, backgroundColor: "#1b2838", borderWidth: 1, borderColor: "#3d5069", borderRadius: 10, padding: 6, gap: 6, minWidth: 210 }}>
-        <Button label="Импорт из буфера" press={() => { menuOpen.set(false); void importClipboard(); }} />
-        <Button label="Импорт по QR" press={() => { menuOpen.set(false); void importQr(); }} />
-        <Button label="Журнал" press={() => { menuOpen.set(false); page.set("journal"); }} />
-        <Button label="Настройки" press={() => { menuOpen.set(false); void openSettings(); }} />
-      </View>
-    </View>}
     {page() === "profiles" && <View style={{ flex: 1, flexDirection: compact() ? "column" : "row", gap: 12, minHeight: 0 }}>
       <View style={compact() ? { gap: 10 } : { flex: 3, gap: 10, minWidth: 0 }}>
     <ConnectionPanel />
@@ -654,6 +645,15 @@ function App() {
     {platform() !== "android" && <Footer />}
     {details() && <DetailsDialog />}
     {routingDialog() && <RoutingDialog />}
+    {platform() === "android" && menuOpen() && <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
+      <View role="button" accessibilityLabel="Закрыть меню" onPress={() => menuOpen.set(false)} style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }} />
+      <View style={{ position: "absolute", left: 12, top: safeArea().top + 44, backgroundColor: "#1b2838", borderWidth: 1, borderColor: "#3d5069", borderRadius: 10, padding: 6, gap: 6, minWidth: 210 }}>
+        <Button label="Импорт из буфера" press={() => { menuOpen.set(false); void importClipboard(); }} />
+        <Button label="Импорт по QR" press={() => { menuOpen.set(false); void importQr(); }} />
+        <Button label="Журнал" press={() => { menuOpen.set(false); page.set("journal"); }} />
+        <Button label="Настройки" press={() => { menuOpen.set(false); void openSettings(); }} />
+      </View>
+    </View>}
   </View>;
 }
 mount(App);
