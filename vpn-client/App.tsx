@@ -570,7 +570,7 @@ function App() {
 
   function Footer() {
     return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-      <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : platform() === "android" ? "" : message()}</Text>
+      {platform() !== "android" && <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>}
       <Button label="Импорт из буфера" press={() => { void importClipboard(); }} />
       {platform() === "android" && <Button label="Импорт по QR" press={() => { void importQr(); }} />}
       <Button label="Настройки" press={() => { void openSettings(); }} />
