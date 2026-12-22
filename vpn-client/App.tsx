@@ -402,7 +402,7 @@ function App() {
   }
   function ConnectionPanel() {
     const iconColor = status() === "Подключено" ? "#b388ff" : "#62748c";
-    return <View style={{ ...(compact() ? { height: 270 } : { flex: 1 }), backgroundColor: "#101a30", backgroundImage: "linear-gradient(145deg, #242039 0%, #131c31 50%, #0c2531 100%)", borderColor: "#39435d", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
+    return <View style={{ ...(compact() ? { paddingVertical: 20 } : { flex: 1 }), backgroundColor: "#101a30", backgroundImage: "linear-gradient(145deg, #242039 0%, #131c31 50%, #0c2531 100%)", borderColor: "#39435d", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
           <View role="button" onPress={() => { const p = profiles().find(p => key(p) === selected()); if (status() === "Подключено") { void run(async () => { message.set(await Vpn.disconnect()); await refreshStatus(); }); } else if (p) { void run(async () => { message.set(await Vpn.connect(JSON.stringify(p))); await refreshStatus(); if (lastConnected) void refreshIp(); }); } }} style={{ width: 150, height: 150, borderRadius: 75, borderWidth: 2, borderColor: status() === "Подключено" ? "#b084ff" : "#4a6178", backgroundColor: "#171a30", backgroundImage: "linear-gradient(145deg, #2d2948 0%, #14192c 85%)", boxShadow: status() === "Подключено" ? "0px 0px 30px #b084ff66" : "0px 0px 26px #54c8eb55", alignItems: "center", justifyContent: "center", gap: 6 }}>
             <View style={{ width: 38, height: 38 }}>
               <View style={{ position: "absolute", left: 4, top: 7, width: 30, height: 30, borderWidth: 3, borderRadius: 15, borderColor: iconColor, borderTopColor: "transparent" }} />
@@ -411,7 +411,7 @@ function App() {
             <Text style={{ color: "#ffffff", fontSize: 15 }}>{status() === "Подключено" ? "Отключить" : "Подключить"}</Text>
           </View>
           {proxyConnect() === "proxy" && <Text style={{ color: "#a8c6e8", fontSize: 12 }}>{`Кнопка подключает прокси на порту ${proxyPort()}`}</Text>}
-          <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{statusLabel()}</Text></View>
+          <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: compact() ? 16 : 19, fontWeight: "bold" }}>{statusLabel()}</Text></View>
           <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
           {Boolean(exitIp()) && <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>IP {exitIp()}</Text></View>}
           {proxyRunning()?.direct != null && <Text style={{ color: "#7fd8c8", fontSize: 12, marginTop: 6 }}>{`Прямой прокси: 127.0.0.1:${proxyRunning()!.direct}`}</Text>}
@@ -637,7 +637,7 @@ function App() {
     <Footer />
     {details() && <DetailsDialog />}
     {routingDialog() && <RoutingDialog />}
-    <Toaster />
+    {toasts().length > 0 && <Toaster />}
   </View>;
 }
 mount(App);
