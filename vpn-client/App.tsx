@@ -376,9 +376,13 @@ function App() {
     return status();
   }
   function ConnectionPanel() {
+    const iconColor = status() === "Подключено" ? "#dfc5ff" : "#75d9ff";
     return <View style={{ ...(compact() ? { height: 270 } : { flex: 1 }), backgroundColor: "#101a30", backgroundImage: "linear-gradient(145deg, #242039 0%, #131c31 50%, #0c2531 100%)", borderColor: "#39435d", borderWidth: 1, borderRadius: 14, overflow: "hidden", justifyContent: "center", alignItems: "center", minHeight: 0 }}>
           <View role="button" onPress={() => { const p = profiles().find(p => key(p) === selected()); if (status() === "Подключено") { void run(async () => { message.set(await Vpn.disconnect()); await refreshStatus(); }); } else if (p) { void run(async () => { message.set(await Vpn.connect(JSON.stringify(p))); await refreshStatus(); if (lastConnected) void refreshIp(); }); } }} style={{ width: 150, height: 150, borderRadius: 75, borderWidth: 2, borderColor: status() === "Подключено" ? "#d2adff" : "#84daef", backgroundColor: "#171a30", backgroundImage: "linear-gradient(145deg, #2d2948 0%, #14192c 85%)", boxShadow: status() === "Подключено" ? "0px 0px 30px #b084ff66" : "0px 0px 26px #54c8eb55", alignItems: "center", justifyContent: "center", gap: 6 }}>
-            <Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#75d9ff", fontSize: 43 }}>⏻</Text>
+            <View style={{ width: 38, height: 38 }}>
+              <View style={{ position: "absolute", left: 4, top: 7, width: 30, height: 30, borderWidth: 3, borderRadius: 15, borderColor: iconColor, borderTopColor: "transparent" }} />
+              <View style={{ position: "absolute", left: 17, top: 0, width: 3, height: 16, borderRadius: 2, backgroundColor: iconColor }} />
+            </View>
             <Text style={{ color: "#ffffff", fontSize: 15 }}>{status() === "Подключено" ? "Отключить" : "Подключить"}</Text>
           </View>
           {proxyConnect() === "proxy" && <Text style={{ color: "#a8c6e8", fontSize: 12 }}>{`Кнопка подключает прокси на порту ${proxyPort()}`}</Text>}
@@ -599,7 +603,7 @@ function App() {
     {page() !== "settings" && <View style={{ flex: 1, flexDirection: compact() ? "column" : "row", gap: 12, minHeight: 0 }}>
       <View style={compact() ? { gap: 10 } : { flex: 3, gap: 10, minWidth: 0 }}>
     <ConnectionPanel />
-    <TrafficPanels />
+    {platform() !== "android" && <TrafficPanels />}
       </View>
     <ServersPanel />
     </View>}
