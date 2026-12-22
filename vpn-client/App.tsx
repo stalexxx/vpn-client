@@ -1,4 +1,4 @@
-import { Clipboard, effect, mount, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, effect, mount, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
 import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
@@ -85,7 +85,8 @@ function App() {
   }
   effect(() => {
     const text = message();
-    if (text) addJournal(text);
+    // addJournal reads and writes the journal signal; untracked, or the effect re-runs itself forever.
+    if (text) untracked(() => addJournal(text));
   });
   let previous: Counters | null = null;
   const groupHeights: Record<string, number> = {};
