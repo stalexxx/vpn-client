@@ -1,4 +1,4 @@
-import { Clipboard, mount, safeArea, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, effect, mount, safeArea, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Toast, type ToastEntry, ToastManager, ToastStack } from "nsh/base";
 import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
@@ -84,6 +84,12 @@ function App() {
     toastManager.push(crypto.randomUUID(), { title }, { timeout: 4000 });
     syncToasts();
   }
+  // Operation results are temporary messages: on Android the footer line has no room for them,
+  // so they arrive as toasts. The connection status itself stays inline, always visible.
+  effect(() => {
+    const text = message();
+    if (platform() === "android" && text) showToast(text);
+  });
   function Toaster() {
     return <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, alignItems: "center", padding: 16, paddingBottom: safeArea().bottom + 16 }}>
       <ToastStack placement="bottomCenter" onExpandedChange={(e) => toastsExpanded.set(e.expanded)} onCancel={() => { const newest = toasts().filter(t => t.status !== "ending").at(-1); if (newest) { toastManager.dismiss(newest.id); syncToasts(); } }}>
@@ -200,10 +206,6 @@ function App() {
     const connected = value === "Подключено";
     if (connected !== lastConnected) {
       lastConnected = connected;
-      if (platform() === "android") {
-        const p = profiles().find(p => key(p) === selected());
-        showToast(connected ? `Подключено${p ? `: ${p.label}` : ""}` : "Отключено");
-      }
       if (connected) void refreshIp();
       else { ipGeneration++; exitIp.set(""); }
     }
@@ -409,10 +411,8 @@ function App() {
             <Text style={{ color: "#ffffff", fontSize: 15 }}>{status() === "Подключено" ? "Отключить" : "Подключить"}</Text>
           </View>
           {proxyConnect() === "proxy" && <Text style={{ color: "#a8c6e8", fontSize: 12 }}>{`Кнопка подключает прокси на порту ${proxyPort()}`}</Text>}
-          {platform() !== "android" && <View style={{ alignItems: "center" }}>
-            <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{statusLabel()}</Text></View>
-            <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
-          </View>}
+          <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{statusLabel()}</Text></View>
+          <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
           {Boolean(exitIp()) && <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>IP {exitIp()}</Text></View>}
           {proxyRunning()?.direct != null && <Text style={{ color: "#7fd8c8", fontSize: 12, marginTop: 6 }}>{`Прямой прокси: 127.0.0.1:${proxyRunning()!.direct}`}</Text>}
           {proxyRunning()?.vpn != null && <Text style={{ color: "#7fd8c8", fontSize: 12 }}>{`Прокси через VPN: 127.0.0.1:${proxyRunning()!.vpn}`}</Text>}
@@ -570,7 +570,7 @@ function App() {
 
   function Footer() {
     return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-      <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>
+      <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : platform() === "android" ? "" : message()}</Text>
       <Button label="Импорт из буфера" press={() => { void importClipboard(); }} />
       {platform() === "android" && <Button label="Импорт по QR" press={() => { void importQr(); }} />}
       <Button label="Настройки" press={() => { void openSettings(); }} />
