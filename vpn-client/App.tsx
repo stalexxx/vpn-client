@@ -599,6 +599,7 @@ function App() {
   // Reordering the group list replaces the handle's view, so its responder events stop after the first move;
   // the stable root touch handlers keep the drag alive and finish it on release.
   return <View onTouchMove={e => { moveGroupDrag(e.pageY); }} onTouchEnd={e => { endGroupDrag(e.pageY); }} onTouchCancel={e => { endGroupDrag(e.pageY); }} onMouseMove={e => { moveGroupDrag(e.pagePosition.y); }} onMouseUp={e => { endGroupDrag(e.pagePosition.y); }} style={{ flex: 1, backgroundColor: "#10171e", padding: 16, gap: 12 }}>
+    <View style={{ paddingTop: "env(safe-area-inset-top)" }} />
     <Header />
     {page() !== "settings" && <View style={{ flex: 1, flexDirection: compact() ? "column" : "row", gap: 12, minHeight: 0 }}>
       <View style={compact() ? { gap: 10 } : { flex: 3, gap: 10, minWidth: 0 }}>
