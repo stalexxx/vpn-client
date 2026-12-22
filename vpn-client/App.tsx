@@ -1,5 +1,4 @@
-import { Clipboard, effect, mount, safeArea, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Toast, type ToastEntry, ToastManager, ToastStack } from "nsh/base";
+import { Clipboard, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
 import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
@@ -75,30 +74,6 @@ function App() {
   let polling = false;
   let quitting = false;
   let lastTrayStatus = "";
-  const toastManager = new ToastManager();
-  const toasts = signal<ToastEntry[]>([]);
-  const toastsExpanded = signal(false);
-  const syncToasts = () => toasts.set(toastManager.visible(3));
-  setInterval(() => { if (toastManager.advance(toastsExpanded()).changed) syncToasts(); }, 50);
-  function showToast(title: string) {
-    toastManager.push(crypto.randomUUID(), { title }, { timeout: 4000 });
-    syncToasts();
-  }
-  // Operation results are temporary messages: on Android the footer line has no room for them,
-  // so they arrive as toasts. The connection status itself stays inline, always visible.
-  effect(() => {
-    const text = message();
-    if (platform() === "android" && text) showToast(text);
-  });
-  function Toaster() {
-    return <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, alignItems: "center", padding: 16, paddingBottom: safeArea().bottom + 16 }}>
-      <ToastStack placement="bottomCenter" onExpandedChange={(e) => toastsExpanded.set(e.expanded)} onCancel={() => { const newest = toasts().filter(t => t.status !== "ending").at(-1); if (newest) { toastManager.dismiss(newest.id); syncToasts(); } }}>
-        {toasts().map(t => <Toast transitionStatus={t.status} accessibilityLabel={(t.value as { title: string }).title} swipeDirection="down" onDismissRequest={() => { toastManager.dismiss(t.id); syncToasts(); }} style={{ backgroundColor: "#1d2a3d", borderWidth: 1, borderColor: "#41546e", borderRadius: 22, paddingHorizontal: 16, paddingVertical: 10, opacity: t.status === "present" ? 1 : 0 }}>
-          <Text style={{ color: "#eaf2ff", fontSize: 14, textAlign: "center" }}>{(t.value as { title: string }).title}</Text>
-        </Toast>)}
-      </ToastStack>
-    </View>;
-  }
   let previous: Counters | null = null;
   const groupHeights: Record<string, number> = {};
   let dragId = "";
@@ -637,7 +612,6 @@ function App() {
     <Footer />
     {details() && <DetailsDialog />}
     {routingDialog() && <RoutingDialog />}
-    {toasts().length > 0 && <Toaster />}
   </View>;
 }
 mount(App);
