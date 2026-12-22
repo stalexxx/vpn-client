@@ -1,4 +1,4 @@
-import { Clipboard, effect, mount, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import { Clipboard, effect, mount, safeArea, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
 import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
@@ -41,6 +41,7 @@ function App() {
   const dragging = signal("");
   const selected = signal("");
   const page = signal<Page>("profiles");
+  const menuOpen = signal(false);
   // Below 640pt (phones) the two desktop panes stack into one column. The desktop window's
   // minimum width is 720, so this never triggers there.
   const compact = () => windowSize().width < 640;
@@ -371,7 +372,9 @@ function App() {
   function Header() {
     // Windows draws its window buttons on the right, so keep the logo and version on the left there.
     const leftAligned = platform() === "windows";
-    return <View desktop={{ windowDrag: true }} style={{ height: 32, flexDirection: "row", justifyContent: leftAligned ? "flex-start" : "flex-end", alignItems: "center" }}>
+    return <View desktop={{ windowDrag: true }} style={{ height: 32, flexDirection: "row", justifyContent: platform() === "android" ? "space-between" : leftAligned ? "flex-start" : "flex-end", alignItems: "center" }}>
+      {platform() === "android" && <View role="button" accessibilityLabel="Меню" onPress={() => menuOpen.set(!menuOpen())} style={{ marginLeft: 2, padding: 6, gap: 4 }}>{[0, 1, 2].map(() => <View style={{ width: 18, height: 2, backgroundColor: "#cfe3f5", borderRadius: 1 }} />)}</View>}
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
       {leftAligned && <Text style={{ color: "#48d9ff", fontSize: 18, marginLeft: 12 }}>◉  </Text>}
       {leftAligned && <Text style={{ color: "#eef6ff", fontSize: 15, fontWeight: "bold" }}>VPN</Text>}
       {leftAligned && <Text style={{ color: "#8aa3c1", fontSize: 15 }}> CLIENT</Text>}
@@ -379,6 +382,7 @@ function App() {
       {!leftAligned && <Text style={{ color: "#48d9ff", fontSize: 18 }}>◉  </Text>}
       {!leftAligned && <Text style={{ color: "#eef6ff", fontSize: 15, fontWeight: "bold" }}>VPN</Text>}
       {!leftAligned && <Text style={{ color: "#8aa3c1", fontSize: 15 }}> CLIENT</Text>}
+      </View>
     </View>;
   }
 
@@ -627,6 +631,15 @@ function App() {
   // the stable root touch handlers keep the drag alive and finish it on release.
   return <View onTouchMove={e => { moveGroupDrag(e.pageY); }} onTouchEnd={e => { endGroupDrag(e.pageY); }} onTouchCancel={e => { endGroupDrag(e.pageY); }} onMouseMove={e => { moveGroupDrag(e.pagePosition.y); }} onMouseUp={e => { endGroupDrag(e.pagePosition.y); }} style={{ flex: 1, backgroundColor: "#10171e", padding: 16, paddingTop: platform() === "android" ? "env(safe-area-inset-top)" : 16, gap: 12 }}>
     <Header />
+    {platform() === "android" && menuOpen() && <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
+      <View role="button" accessibilityLabel="Закрыть меню" onPress={() => menuOpen.set(false)} style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }} />
+      <View style={{ position: "absolute", left: 12, top: safeArea().top + 44, backgroundColor: "#1b2838", borderWidth: 1, borderColor: "#3d5069", borderRadius: 10, padding: 6, gap: 6, minWidth: 210 }}>
+        <Button label="Импорт из буфера" press={() => { menuOpen.set(false); void importClipboard(); }} />
+        <Button label="Импорт по QR" press={() => { menuOpen.set(false); void importQr(); }} />
+        <Button label="Журнал" press={() => { menuOpen.set(false); page.set("journal"); }} />
+        <Button label="Настройки" press={() => { menuOpen.set(false); void openSettings(); }} />
+      </View>
+    </View>}
     {page() === "profiles" && <View style={{ flex: 1, flexDirection: compact() ? "column" : "row", gap: 12, minHeight: 0 }}>
       <View style={compact() ? { gap: 10 } : { flex: 3, gap: 10, minWidth: 0 }}>
     <ConnectionPanel />
@@ -638,7 +651,7 @@ function App() {
     {page() === "settings" && <SettingsPanel />}
     {page() === "journal" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => page.set("profiles")} /><Button label="Очистить" press={() => journal.set([])} /></View>}
     {page() === "journal" && <JournalPanel />}
-    <Footer />
+    {platform() !== "android" && <Footer />}
     {details() && <DetailsDialog />}
     {routingDialog() && <RoutingDialog />}
   </View>;
