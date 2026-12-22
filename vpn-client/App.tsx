@@ -1,4 +1,4 @@
-import { Clipboard, mount, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, effect, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
 import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
@@ -13,7 +13,7 @@ type Details = { name: string; protocol: string; added_at: number; fields: Detai
 type Counters = { ts_ms: number; vpn: { up: number; down: number }; direct: { up: number; down: number } };
 type Traffic = { down: number; up: number; downRate: number | null; upRate: number | null };
 type Probe = { ms: number | null; udp: boolean; error: string | null };
-type Page = "profiles" | "settings";
+type Page = "profiles" | "settings" | "journal";
 
 const buttonStyle = { backgroundColor: "#2c3947", padding: 10, borderRadius: 8 };
 const labelStyle = { color: "#ffffff" };
@@ -74,6 +74,19 @@ function App() {
   let polling = false;
   let quitting = false;
   let lastTrayStatus = "";
+  const journal = signal<{ time: string; text: string }[]>([]);
+  function journalTime(): string {
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+  function addJournal(text: string) {
+    journal.set([...journal().slice(-299), { time: journalTime(), text }]);
+  }
+  effect(() => {
+    const text = message();
+    if (text) addJournal(text);
+  });
   let previous: Counters | null = null;
   const groupHeights: Record<string, number> = {};
   let dragId = "";
@@ -181,6 +194,7 @@ function App() {
     const connected = value === "Подключено";
     if (connected !== lastConnected) {
       lastConnected = connected;
+      addJournal(connected ? "Подключено" : "Отключено");
       if (connected) void refreshIp();
       else { ipGeneration++; exitIp.set(""); }
     }
@@ -543,11 +557,23 @@ function App() {
     </View></Scroll>;
   }
 
+  function JournalPanel() {
+    const entries = journal();
+    return <Scroll style={{ flex: 1 }}><View style={{ gap: 6 }}>
+      {entries.length === 0 && <Text style={{ color: "#92a6c0" }}>Журнал пуст</Text>}
+      {entries.map(e => <View style={{ flexDirection: "row", gap: 10 }}>
+        <Text style={{ color: "#5f7d99", fontSize: 12 }}>{e.time}</Text>
+        <Text style={{ color: "#d7e6f5", fontSize: 13, flex: 1 }}>{e.text}</Text>
+      </View>)}
+    </View></Scroll>;
+  }
+
   function Footer() {
     return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
       {platform() !== "android" && <Text style={{ color: "#92a6c0", flex: 1 }}>{busy() ? "Выполняется операция…" : message()}</Text>}
       <Button label="Импорт из буфера" press={() => { void importClipboard(); }} />
       {platform() === "android" && <Button label="Импорт по QR" press={() => { void importQr(); }} />}
+      <Button label="Журнал" press={() => page.set("journal")} />
       <Button label="Настройки" press={() => { void openSettings(); }} />
     </View>;
   }
@@ -600,7 +626,7 @@ function App() {
   // the stable root touch handlers keep the drag alive and finish it on release.
   return <View onTouchMove={e => { moveGroupDrag(e.pageY); }} onTouchEnd={e => { endGroupDrag(e.pageY); }} onTouchCancel={e => { endGroupDrag(e.pageY); }} onMouseMove={e => { moveGroupDrag(e.pagePosition.y); }} onMouseUp={e => { endGroupDrag(e.pagePosition.y); }} style={{ flex: 1, backgroundColor: "#10171e", padding: 16, paddingTop: platform() === "android" ? "env(safe-area-inset-top)" : 16, gap: 12 }}>
     <Header />
-    {page() !== "settings" && <View style={{ flex: 1, flexDirection: compact() ? "column" : "row", gap: 12, minHeight: 0 }}>
+    {page() === "profiles" && <View style={{ flex: 1, flexDirection: compact() ? "column" : "row", gap: 12, minHeight: 0 }}>
       <View style={compact() ? { gap: 10 } : { flex: 3, gap: 10, minWidth: 0 }}>
     <ConnectionPanel />
     {platform() !== "android" && <TrafficPanels />}
@@ -609,6 +635,8 @@ function App() {
     </View>}
     {page() === "settings" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => { if (proxyAvailable()) void saveBrowserProxy(); page.set("profiles"); void refreshProfiles(); }} /></View>}
     {page() === "settings" && <SettingsPanel />}
+    {page() === "journal" && <View style={{ flexDirection: "row", gap: 8 }}><Button label="← Профили" press={() => page.set("profiles")} /><Button label="Очистить" press={() => journal.set([])} /></View>}
+    {page() === "journal" && <JournalPanel />}
     <Footer />
     {details() && <DetailsDialog />}
     {routingDialog() && <RoutingDialog />}
