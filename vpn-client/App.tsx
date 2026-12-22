@@ -65,6 +65,9 @@ function App() {
   const proxyDirectPort = signal("10810");
   const proxyRunning = signal<{ direct: number | null; vpn: number | null } | null>(null);
   const armed = signal("");
+  const refreshingGroup = signal("");
+  const spinAngle = signal(0);
+  setInterval(() => { if (refreshingGroup()) spinAngle.set((spinAngle() + 30) % 360); }, 50);
   const traffic = signal<Record<"vpn" | "direct", Traffic> | null>(null);
   const history = signal<Record<"vpn" | "direct", [number, number][]>>({ vpn: [], direct: [] });
   const busy = signal(false);
@@ -360,7 +363,12 @@ function App() {
     });
   }
   async function groupAction(action: string, id: string) {
-    await run(async () => { message.set(await Vpn.subscriptionAction(action, id)); armed.set(""); await refreshProfiles(); await refreshGroups(); });
+    if (action === "refresh") refreshingGroup.set(id);
+    try {
+      await run(async () => { message.set(await Vpn.subscriptionAction(action, id)); armed.set(""); await refreshProfiles(); await refreshGroups(); });
+    } finally {
+      if (action === "refresh") refreshingGroup.set("");
+    }
   }
   void Vpn.startControl().then(error => { if (error) message.set(error); });
   void Vpn.startBrowserProxy().then(error => { if (error) message.set(error); });
@@ -456,6 +464,12 @@ function App() {
     </View>;
   }
 
+  function Spinner() {
+    return <View style={{ width: 14, height: 14, transform: `rotate(${spinAngle()}deg)` }}>
+      <View style={{ flex: 1, borderWidth: 2, borderRadius: 7, borderColor: "#9aa9c0", borderTopColor: "transparent" }} />
+    </View>;
+  }
+
   function ServersPanel() {
     function groupMembers(members: string[]) {
       const found: Profile[] = [];
@@ -504,7 +518,8 @@ function App() {
                 </View>
               </View>
               {group.subscription && <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 12 }}>
-                <View role="button" onPress={() => { void groupAction("refresh", group.id); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Обновить</Text></View>
+                {refreshingGroup() === group.id && <Spinner />}
+                <View role="button" onPress={() => { if (refreshingGroup() !== group.id) void groupAction("refresh", group.id); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Обновить</Text></View>
                 <View role="button" onPress={() => { void openRouting(group.id, group.name); }}><Text style={{ color: "#9aa9c0", fontSize: 13 }}>Маршрутизация</Text></View>
                 <View role="button" onPress={() => { if (armed() === group.id) void groupAction("delete", group.id); else armed.set(group.id); }}><Text style={{ color: "#ff777b", fontSize: 13 }}>{armed() === group.id ? "Точно?" : "Удалить"}</Text></View>
               </View>}
