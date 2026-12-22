@@ -1,4 +1,5 @@
-import { Clipboard, mount, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, mount, safeArea, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Toast, type ToastEntry, ToastManager, ToastStack } from "nsh/base";
 import { AlertDialog, Input } from "nsh/base";
 import { platform } from "os";
 import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
@@ -74,6 +75,24 @@ function App() {
   let polling = false;
   let quitting = false;
   let lastTrayStatus = "";
+  const toastManager = new ToastManager();
+  const toasts = signal<ToastEntry[]>([]);
+  const toastsExpanded = signal(false);
+  const syncToasts = () => toasts.set(toastManager.visible(3));
+  setInterval(() => { if (toastManager.advance(toastsExpanded()).changed) syncToasts(); }, 50);
+  function showToast(title: string) {
+    toastManager.push(crypto.randomUUID(), { title }, { timeout: 4000 });
+    syncToasts();
+  }
+  function Toaster() {
+    return <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, alignItems: "center", padding: 16, paddingBottom: safeArea().bottom + 16 }}>
+      <ToastStack placement="bottomCenter" onExpandedChange={(e) => toastsExpanded.set(e.expanded)} onCancel={() => { const newest = toasts().filter(t => t.status !== "ending").at(-1); if (newest) { toastManager.dismiss(newest.id); syncToasts(); } }}>
+        {toasts().map(t => <Toast transitionStatus={t.status} accessibilityLabel={(t.value as { title: string }).title} swipeDirection="down" onDismissRequest={() => { toastManager.dismiss(t.id); syncToasts(); }} style={{ backgroundColor: "#1d2a3d", borderWidth: 1, borderColor: "#41546e", borderRadius: 22, paddingHorizontal: 16, paddingVertical: 10, opacity: t.status === "present" ? 1 : 0 }}>
+          <Text style={{ color: "#eaf2ff", fontSize: 14, textAlign: "center" }}>{(t.value as { title: string }).title}</Text>
+        </Toast>)}
+      </ToastStack>
+    </View>;
+  }
   let previous: Counters | null = null;
   const groupHeights: Record<string, number> = {};
   let dragId = "";
@@ -181,6 +200,10 @@ function App() {
     const connected = value === "Подключено";
     if (connected !== lastConnected) {
       lastConnected = connected;
+      if (platform() === "android") {
+        const p = profiles().find(p => key(p) === selected());
+        showToast(connected ? `Подключено${p ? `: ${p.label}` : ""}` : "Отключено");
+      }
       if (connected) void refreshIp();
       else { ipGeneration++; exitIp.set(""); }
     }
@@ -386,8 +409,10 @@ function App() {
             <Text style={{ color: "#ffffff", fontSize: 15 }}>{status() === "Подключено" ? "Отключить" : "Подключить"}</Text>
           </View>
           {proxyConnect() === "proxy" && <Text style={{ color: "#a8c6e8", fontSize: 12 }}>{`Кнопка подключает прокси на порту ${proxyPort()}`}</Text>}
-          <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{statusLabel()}</Text></View>
-          <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
+          {platform() !== "android" && <View style={{ alignItems: "center" }}>
+            <View style={{ marginTop: 12 }}><Text style={{ color: status() === "Подключено" ? "#dfc5ff" : "#83b7d8", fontSize: 19, fontWeight: "bold" }}>{statusLabel()}</Text></View>
+            <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>{profiles().find(p => key(p) === selected()) ? `Выбрано: ${profiles().find(p => key(p) === selected())!.label}` : status() === "Подключено" ? "Активный сервер неизвестен" : "Выберите сервер"}</Text></View>
+          </View>}
           {Boolean(exitIp()) && <View style={{ marginTop: 4 }}><Text style={{ color: "#e9f3ff" }}>IP {exitIp()}</Text></View>}
           {proxyRunning()?.direct != null && <Text style={{ color: "#7fd8c8", fontSize: 12, marginTop: 6 }}>{`Прямой прокси: 127.0.0.1:${proxyRunning()!.direct}`}</Text>}
           {proxyRunning()?.vpn != null && <Text style={{ color: "#7fd8c8", fontSize: 12 }}>{`Прокси через VPN: 127.0.0.1:${proxyRunning()!.vpn}`}</Text>}
@@ -612,6 +637,7 @@ function App() {
     <Footer />
     {details() && <DetailsDialog />}
     {routingDialog() && <RoutingDialog />}
+    <Toaster />
   </View>;
 }
 mount(App);
